@@ -194,9 +194,10 @@ class TestSAPSync(FrappeTestCase):
 		self.assertEqual(log.call_args.kwargs["existing_document"], "1")
 
 	@patch("emkan_insights.sap.sync._log")
+	@patch("emkan_insights.sap.sync.frappe.db.exists", return_value=False)
 	@patch("emkan_insights.sap.sync.frappe.get_all")
 	@patch("emkan_insights.sap.sync.frappe.get_meta")
-	def test_duplicate_project_name_gets_sap_code(self, get_meta, get_all, log):
+	def test_duplicate_project_name_gets_sap_code(self, get_meta, get_all, _exists, log):
 		get_meta.return_value.fields = [SimpleNamespace(fieldname="project_name", unique=1)]
 		get_all.return_value = [frappe._dict(name="S-PO-0053", project_name="PURGER")]
 		context = SimpleNamespace(target_doctype="Project")
@@ -207,6 +208,25 @@ class TestSAPSync(FrappeTestCase):
 
 		self.assertEqual(accepted_rows, rows)
 		self.assertEqual(accepted[0]["Project"][0]["project_name"], "PURGER (PO-0073)")
+		self.assertEqual(skipped, 0)
+		log.assert_not_called()
+
+	@patch("emkan_insights.sap.sync._log")
+	@patch("emkan_insights.sap.sync.frappe.db.exists")
+	@patch("emkan_insights.sap.sync.frappe.get_all")
+	@patch("emkan_insights.sap.sync.frappe.get_meta")
+	def test_project_code_used_by_another_company_gets_prefixed_name(self, get_meta, get_all, exists, log):
+		get_meta.return_value.fields = [SimpleNamespace(fieldname="project_name", unique=1)]
+		get_all.return_value = [frappe._dict(name="S-G&A", project_name="General expenses")]
+		exists.side_effect = lambda doctype, filters: filters["project_name"] == "General expenses (G&A)"
+		context = SimpleNamespace(target_doctype="Project")
+		rows = [SimpleNamespace(name="STAGE-1", remote_id="G&A")]
+		documents = [{"Project": [{"name": "SAAGfC-G&A", "project_name": "General expenses"}]}]
+
+		accepted_rows, accepted, skipped = _skip_conflicting_unique_values(context, rows, documents)
+
+		self.assertEqual(accepted_rows, rows)
+		self.assertEqual(accepted[0]["Project"][0]["project_name"], "General expenses (SAAGfC-G&A)")
 		self.assertEqual(skipped, 0)
 		log.assert_not_called()
 
@@ -504,3 +524,30 @@ class TestSAPCursorFetch(FrappeTestCase):
 		from emkan_insights.sap.services.fetch import _query_params
 		with self.assertRaises(frappe.ValidationError):
 			_query_params(self._mapping(cursor_field="JdtNum gt 0 or 1 eq 1"), None, None, 5)
+
+
+class TestLedgerFields(FrappeTestCase):
+	def test_stock_ledger_rows_are_submitted_with_posting_datetime(self):
+		from emkan_insights.sap.sync import _fill_ledger_fields
+
+		raw = {"posting_date": "2026-10-25"}
+		_fill_ledger_fields("Stock Ledger Entry", raw)
+		self.assertEqual(
+			(raw["docstatus"], raw["posting_time"], raw["posting_datetime"]),
+			(1, "00:00:00", "2026-10-25 00:00:00"),
+		)
+
+	def test_payment_ledger_rows_are_submitted(self):
+		from emkan_insights.sap.sync import _fill_ledger_fields
+
+		raw = {"posting_date": "2026-10-25"}
+		_fill_ledger_fields("Payment Ledger Entry", raw)
+		self.assertEqual(raw["docstatus"], 1)
+		self.assertNotIn("posting_datetime", raw)
+
+	def test_stock_ledger_keeps_sap_entry_time(self):
+		from emkan_insights.sap.sync import _fill_ledger_fields
+
+		raw = {"posting_date": "2026-10-25", "posting_time": "06:27:00"}
+		_fill_ledger_fields("Stock Ledger Entry", raw)
+		self.assertEqual(raw["posting_datetime"], "2026-10-25 06:27:00")

@@ -147,6 +147,29 @@ def fetch_mapping(row_name: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def fetch_and_sync_mapping(row_name: str) -> dict:
+	row = frappe.get_doc("External Site Configuration CT", row_name)
+	if row.parenttype != "External SAP Configuration" or row.parentfield != "mappings":
+		raise frappe.ValidationError("The selected row does not belong to an External SAP Configuration.")
+	frappe.has_permission("External SAP Configuration", "write", doc=row.parent, throw=True)
+
+	from emkan_insights.sap.tasks import FETCH_LOCK_TTL, _job_id, synchronize_sap_data
+
+	job = frappe.enqueue(
+		synchronize_sap_data,
+		queue="long",
+		timeout=FETCH_LOCK_TTL,
+		job_id=_job_id(row.name),
+		deduplicate=True,
+		row_name=row.name,
+	)
+	return {
+		"status": "queued" if job else "already_queued",
+		"mapping": row.sap_mapping,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
 def queue_sync_mapping(row_name: str) -> dict:
 	row = frappe.get_doc("External Site Configuration CT", row_name)
 	if row.parenttype != "External SAP Configuration" or row.parentfield != "mappings":

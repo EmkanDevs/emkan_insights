@@ -181,9 +181,12 @@ scheduler_events = {
 		"0 0 * * *": [
 			"emkan_insights.emkan_insights.scheduler.external_site_configuration_scheduler.enqueue_external_site_configuration_scheduler"
 		],
-		"0 3 * * *": [
-			"emkan_insights.sap.tasks.enqueue_sap_synchronization"
+		"*/10 * * * *": [
+			"emkan_insights.sap.stock_ledger_backfill.ensure_running"
 		],
+		# "0 3 * * *": [
+		# 	"emkan_insights.sap.tasks.enqueue_sap_synchronization"
+		# ],
         # # Phase 1 – fetch from remote site (enqueues background API calls)
         # "0 * * * *": [
         #     "emkan_insights.emkan_insights.scheduler.fetch_scheduler"

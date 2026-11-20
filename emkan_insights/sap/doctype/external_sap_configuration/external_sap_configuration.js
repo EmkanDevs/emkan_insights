@@ -5,7 +5,7 @@ frappe.ui.form.on("External SAP Configuration", {
 	refresh(frm) {
 		const grid = frm.fields_dict.mappings.grid;
 		grid.update_docfield_property("fetch_data", "label", __("Fetch Data"));
-		grid.update_docfield_property("sync_data", "hidden", 1);
+		grid.update_docfield_property("sync_data", "label", __("Fetch and Sync"));
 		if (!frm.is_new()) {
 			frm.add_custom_button(__("Fetch Data"), () => frm.trigger("fetch_configuration"));
 			frm.add_custom_button(__("Fetch and Sync"), () => frm.trigger("fetch_and_sync_configuration"));
@@ -134,6 +134,32 @@ frappe.ui.form.on("External Site Configuration CT", {
 					indicator: result.status === "queued" ? "green" : "orange",
 				});
 			},
+		});
+	},
+	sync_data(frm, cdt, cdn) {
+		if (frm.is_dirty()) {
+			frappe.msgprint(__("Save the SAP configuration before fetching and synchronizing data."));
+			return;
+		}
+
+		const row = locals[cdt][cdn];
+		if (!row.sap_mapping) {
+			frappe.msgprint(__("Select a SAP mapping first."));
+			return;
+		}
+
+		frappe.confirm(__("Fetch the latest SAP data for {0} and synchronize it to ERPNext?", [row.sap_mapping]), () => {
+			frappe.call({
+				method: "emkan_insights.sap.doctype.external_sap_configuration.external_sap_configuration.fetch_and_sync_mapping",
+				args: { row_name: cdn },
+				callback(response) {
+					const result = response.message || {};
+					frappe.show_alert({
+						message: __("SAP fetch and sync for {0}: {1}.", [row.sap_mapping, result.status || "queued"]),
+						indicator: result.status === "queued" ? "green" : "orange",
+					});
+				},
+			});
 		});
 	},
 });

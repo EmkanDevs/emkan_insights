@@ -288,5 +288,30 @@ class TestChequeTotals(FrappeTestCase):
 		rule = {"transform_config": {"source_kind": "payment", "currency_kind": "company"}}
 		self.assertEqual(payment_ledger_amount(rule, context), 0)
 		payment["Cancelled"] = "tNO"
-		with self.assertRaisesRegex(frappe.ValidationError, "applies"):
+		# An uncancelled payment needs SAP's journal to show the paid amount on the partner.
+		context["sap_references"].verify_payment_posting.side_effect = frappe.ValidationError("no posting")
+		with self.assertRaisesRegex(frappe.ValidationError, "no posting"):
 			payment_ledger_amount(rule, context)
+
+	def test_overapplied_payment_follows_the_posted_partner_amount(self):
+		lines = [
+			{"LineNum": 0, "DocEntry": 1, "InvoiceType": "it_JournalEntry", "SumApplied": 600},
+			{"LineNum": 1, "DocEntry": 2, "InvoiceType": "it_JournalEntry", "SumApplied": 500},
+		]
+		payment = {
+			"DocEntry": 6869, "DocNum": 5654, "DocType": "rSupplier", "DocCurrency": "SAR",
+			"CardCode": "L00053", "DocDate": "2023-12-26", "TransferSum": 900, "Cancelled": "tNO",
+			"PaymentInvoices": lines,
+		}
+		resolver = Mock()
+		header = {"transform_config": {"source_kind": "payment", "currency_kind": "company"}}
+		allocation = {"transform_config": {"source_kind": "allocation", "currency_kind": "company"}}
+		context = {"source": payment, "currency": "SAR", "sap_references": resolver}
+		self.assertEqual(payment_ledger_amount(header, context), 0)
+		resolver.verify_payment_posting.assert_called_with(payment, Decimal("900"))
+		amounts = []
+		for line in lines:
+			row = {**line, **{f"__parent_{key}": value for key, value in payment.items()}}
+			amounts.append(payment_ledger_amount(allocation, {**context, "source": row}))
+		# The 200 SAP applied above what it paid comes off the last line.
+		self.assertEqual(amounts, [-600.0, -300.0])

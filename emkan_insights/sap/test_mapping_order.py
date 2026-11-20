@@ -16,3 +16,8 @@ class TestMappingOrder(TestCase):
 			"SAP Purchase Receipt", "SAP Purchase Invoice", "SAP Quotation",
 			"SAP Sales Order", "SAP Delivery Note", "SAP Sales Invoice",
 		])
+
+	def test_journal_party_lines_follow_payments(self):
+		configured = ("SAP Payment Journal Party Detail", "SAP Payment Outgoing Detail", "SAP Payment Incoming Detail")
+		ordered = sorted(enumerate(configured), key=lambda pair: mapping_sort_key(pair[1], pair[0]))
+		self.assertEqual(ordered[-1][1], "SAP Payment Journal Party Detail")

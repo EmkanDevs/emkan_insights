@@ -16,18 +16,20 @@ def fetch(
 	to_date: str | None = None,
 	cursor_after: int | None = None,
 	only_ids: list[int | str] | None = None,
+	cursor_before: int | None = None,
 ) -> list[dict]:
 	if only_ids is not None:
 		return _finish(_fetch_ids(client, mapping_doc, only_ids), mapping_doc)
-	params = _query_params(mapping_doc, from_date, to_date, cursor_after)
+	params = _query_params(mapping_doc, from_date, to_date, cursor_after, cursor_before)
 	limit = cint(getattr(mapping_doc, "fetch_limit", 0))
 	if limit:
 		params = {**(params or {}), "$top": str(limit)}
 		records = client.fetch_all(mapping_doc.sap_doctype, params=params, max_records=limit)
-	elif (workers := cint(getattr(mapping_doc, "fetch_workers", 0))) > 1:
+	elif (workers := cint(getattr(mapping_doc, "fetch_workers", 0))) > 1 and (
+		order_by := _page_order_field(mapping_doc)
+	):
 		records = client.fetch_all(
-			mapping_doc.sap_doctype, params=params,
-			workers=workers, order_by=mapping_doc.sap_id_field.split("+")[0].strip(),
+			mapping_doc.sap_doctype, params=params, workers=workers, order_by=order_by,
 		)
 	else:
 		records = client.fetch_all(mapping_doc.sap_doctype, params=params)
@@ -35,6 +37,18 @@ def fetch(
 
 
 ID_FETCH_CHUNK = 100
+
+
+def _page_order_field(mapping_doc) -> str | None:
+	"""Top-level SAP field that orders the pages of a parallel fetch, or None to fetch sequentially.
+
+	The ID field's first part is that key, except that a nested row's own ID
+	(for example a contact's InternalCode) is not a field of the parent record.
+	"""
+	field = mapping_doc.sap_id_field.split("+")[0].strip().removeprefix("__parent_")
+	if mapping_doc.source_array_field and "+" not in mapping_doc.sap_id_field:
+		return None
+	return field
 
 
 def _fetch_ids(client: SAPB1Client, mapping_doc, ids: list[int | str]) -> list[dict]:
@@ -60,6 +74,29 @@ def _fetch_ids(client: SAPB1Client, mapping_doc, ids: list[int | str]) -> list[d
 	return records
 
 
+# Invoice and credit note lines move stock only when they are not copied from the
+# document that already moved it (Goods Receipt PO 20, Delivery 15, Return 16,
+# Goods Return 21) or from a down payment (A/R 203, A/P 204), which never holds stock.
+# Service documents, lines without a warehouse and lines SAP posts without inventory
+# movement never move stock.
+STOCK_DOCUMENT_LINE_SKIP_BASE_TYPES = {
+	"SAP Stock Purchase Invoice Detail": {20, 204},
+	"SAP Stock Sales Invoice Detail": {15, 203},
+	"SAP Stock Sales Credit Note Detail": {16, 203},
+	"SAP Stock Purchase Credit Note Detail": {21, 204},
+	"SAP Stock Purchase Return Detail": set(),
+}
+
+
+def _moves_stock(row: dict, skip_base_types: set[int]) -> bool:
+	return (
+		row.get("__parent_DocType", "dDocument_Items") == "dDocument_Items"
+		and bool(row.get("WarehouseCode"))
+		and row.get("WithoutInventoryMovement") != "tYES"
+		and row.get("BaseType") not in skip_base_types
+	)
+
+
 def _finish(records: list[dict], mapping_doc) -> list[dict]:
 	records = _with_cheque_totals(records)
 	flattened = _flatten_records(
@@ -68,6 +105,15 @@ def _finish(records: list[dict], mapping_doc) -> list[dict]:
 	)
 	if mapping_doc.name == "SAP GL Journal Detail":
 		return [row for row in flattened if flt(row.get("Debit")) or flt(row.get("Credit"))]
+	if (skip := STOCK_DOCUMENT_LINE_SKIP_BASE_TYPES.get(mapping_doc.name)) is not None:
+		return [row for row in flattened if _moves_stock(row, skip)]
+	if mapping_doc.name == "SAP Payment Journal Party Detail":
+		# Only lines posted to a customer or supplier: their ShortName is the partner, not the account.
+		return [
+			row for row in flattened
+			if (flt(row.get("Debit")) or flt(row.get("Credit")))
+			and row.get("ShortName") and row.get("ShortName") != row.get("AccountCode")
+		]
 	return flattened
 
 
@@ -92,6 +138,7 @@ def _with_cheque_totals(records: list[dict]) -> list[dict]:
 
 def _query_params(
 	mapping_doc, from_date: str | None, to_date: str | None, cursor_after: int | None = None,
+	cursor_before: int | None = None,
 ) -> dict[str, str] | None:
 	filters = []
 	if mapping_doc.sap_filter:
@@ -105,6 +152,8 @@ def _query_params(
 		# Without a cursor (first run, or a forced refresh) every record is fetched.
 		if cursor_after is not None:
 			filters.append(f"({cursor_field} gt {int(cursor_after)})")
+		if cursor_before is not None:
+			filters.append(f"({cursor_field} le {int(cursor_before)})")
 	elif not getattr(mapping_doc, "full_snapshot_sync", False):
 		creation_field = getattr(mapping_doc, "creation_date_filter_field", None)
 		update_field = mapping_doc.date_filter_field

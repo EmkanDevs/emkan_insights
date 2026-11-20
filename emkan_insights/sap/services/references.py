@@ -67,6 +67,20 @@ class SAPReferenceResolver:
 		return self.cache[key]
 
 	def vendor_payment_from_advice(self, journal_id, card_code) -> str:
+		# The journal names its payment by DocEntry; DocNum repeats across numbering series.
+		journal_type = self.resolve(journal_id, {
+			"entity": "JournalEntries", "key": "JdtNum", "value_field": "OriginalJournal", "key_type": "integer",
+		})
+		if journal_type == "ttVendorPayment":
+			payment_id = self.resolve(journal_id, {
+				"entity": "JournalEntries", "key": "JdtNum", "value_field": "Original", "key_type": "integer",
+			})
+			payment_party = self.resolve(payment_id, {
+				"entity": "VendorPayments", "key": "DocEntry", "value_field": "CardCode", "key_type": "integer",
+			})
+			if not card_code or payment_party != card_code:
+				raise frappe.ValidationError(f"SAP payment advice {journal_id} belongs to a different supplier.")
+			return str(payment_id)
 		journal_reference = self.resolve(journal_id, {
 			"entity": "JournalEntries", "key": "JdtNum",
 			"value_field": "Reference", "key_type": "integer",
@@ -141,12 +155,24 @@ class SAPReferenceResolver:
 		self.cache[key] = True
 
 	def verify_outgoing_payment_total(self, payment, paid_amount) -> None:
+		if payment.get("DocType") != "rSupplier":
+			raise frappe.ValidationError("SAP outgoing payment lacks a document, supplier, or date.")
+		self.verify_payment_posting(payment, paid_amount)
+
+	def verify_payment_posting(self, payment, paid_amount) -> None:
+		"""Check that SAP's journal for a payment posted exactly ``paid_amount`` to its partner.
+
+		SAP can show allocations above what was paid; its journal still moves the partner
+		balance by the payment methods total, which is what the ledger must follow.
+		"""
 		payment_id = payment.get("DocEntry")
 		card_code = payment.get("CardCode")
 		date = str(payment.get("DocDate") or "")[:10]
-		if payment.get("DocType") != "rSupplier" or not all((payment_id, payment.get("DocNum"), card_code, date)):
-			raise frappe.ValidationError("SAP outgoing payment lacks a document, supplier, or date.")
-		key = ("outgoing_payment_total", str(payment_id), str(paid_amount))
+		# The ledger maps supplier payments from VendorPayments and customer ones from IncomingPayments.
+		outgoing = payment.get("DocType") == "rSupplier"
+		if not all((payment_id, payment.get("DocNum"), card_code, date)):
+			raise frappe.ValidationError("SAP payment lacks a document, partner, or date.")
+		key = ("payment_posting", bool(outgoing), str(payment_id), str(paid_amount))
 		if key in self.cache:
 			return
 
@@ -155,20 +181,31 @@ class SAPReferenceResolver:
 			"$filter": f"Reference eq {reference}",
 			"$select": "JdtNum,ReferenceDate,Memo,JournalEntryLines",
 		})
+		memo = f"{'Outgoing' if outgoing else 'Incoming'} Payments - {card_code}"
 		matches = []
 		for journal in journals:
 			if str(journal.get("ReferenceDate") or "")[:10] != date:
 				continue
-			if journal.get("Memo") != f"Outgoing Payments - {card_code}":
+			if not str(journal.get("Memo") or "").startswith(memo):
 				continue
 			lines = [line for line in journal.get("JournalEntryLines") or [] if line.get("ShortName") == card_code]
 			debit = sum((Decimal(str(line.get("Debit") or 0)) for line in lines), Decimal(0))
 			credit = sum((Decimal(str(line.get("Credit") or 0)) for line in lines), Decimal(0))
-			if debit == paid_amount and credit == 0:
+			posted, opposite = (debit, credit) if outgoing else (credit, debit)
+			if posted == paid_amount and opposite == 0:
 				matches.append(journal)
 		if len(matches) != 1:
-			raise frappe.ValidationError(f"SAP payment {payment_id} needs one matching posted supplier debit.")
+			raise frappe.ValidationError(f"SAP payment {payment_id} needs one matching posted partner amount.")
 		self.cache[key] = True
+
+	def document_journal(self, entity: str, document_id) -> int:
+		"""The journal (TransNum) SAP posted for a document, such as a down payment or credit note."""
+		journal = self.resolve(document_id, {
+			"entity": entity, "key": "DocEntry", "value_field": "TransNum", "key_type": "integer",
+		})
+		if journal in (None, ""):
+			raise frappe.ValidationError(f"SAP {entity} {document_id} has no journal.")
+		return journal
 
 	def purchase_credit_note_journal(self, credit_note_id, card_code, applied_amount) -> str:
 		if credit_note_id is None or not card_code or applied_amount <= 0:

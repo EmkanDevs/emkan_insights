@@ -145,6 +145,10 @@
             "Equity": "Balance Sheet",
             "Income": "Profit and Loss",
             "Expense": "Profit and Loss"
+          },
+          "category_sources": {
+            "acsBalanceSheet": "Balance Sheet",
+            "acsProfitAndLoss": "Profit and Loss"
           }
         }
       }
@@ -1504,6 +1508,17 @@
           "mapping": {
             "tYES": "Yes",
             "tNO": "No"
+          },
+          "strict": true
+        }
+      },
+      "status": {
+        "fieldname": "Active",
+        "transform": "value_map",
+        "transform_config": {
+          "mapping": {
+            "tYES": "Open",
+            "tNO": "Completed"
           },
           "strict": true
         }
@@ -4004,6 +4019,7 @@
     "sap_id_prefix": null,
     "erp_sap_id_fieldname": null,
     "field_mapping": {
+      "name": "Name",
       "stage_name": "Name"
     }
   },
@@ -5183,6 +5199,270 @@
     "fetch_workers": 4
   },
   {
+    "name": "SAP Payment Purchase Credit Note Detail",
+    "mapping_name": "SAP Payment Purchase Credit Note Detail",
+    "enabled": 1,
+    "sap_doctype": "PurchaseCreditNotes",
+    "external_doctype": "External Payment Ledger Entry",
+    "erp_doctype": "Payment Ledger Entry",
+    "sap_filter": null,
+    "source_array_field": null,
+    "fetch_only": 0,
+    "raw_payload": 0,
+    "fetch_limit": 0,
+    "full_snapshot_sync": 0,
+    "creation_date_filter_field": "CreationDate",
+    "date_filter_field": "UpdateDate",
+    "sap_id_field": "DocEntry",
+    "sap_id_prefix": "purchase-credit-note:",
+    "erp_sap_id_fieldname": null,
+    "field_mapping": {
+      "company": {
+        "transform": "context",
+        "transform_config": {
+          "key": "company"
+        }
+      },
+      "posting_date": {
+        "fieldname": "DocDate",
+        "transform": "sap_date"
+      },
+      "due_date": {
+        "fieldname": "DocDueDate",
+        "transform": "sap_date"
+      },
+      "account_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "Payable"
+        }
+      },
+      "account": {
+        "fieldname": "ControlAccount",
+        "transform": "lookup",
+        "transform_config": {
+          "doctype": "Account",
+          "field": "account_number",
+          "return_field": "name",
+          "company_context": true,
+          "required": true
+        }
+      },
+      "party_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "Supplier"
+        }
+      },
+      "party": {
+        "fieldname": "CardCode",
+        "transform": "lookup",
+        "transform_config": {
+          "doctype": "Supplier",
+          "field": "name",
+          "return_field": "name",
+          "company_context": false,
+          "required": true
+        }
+      },
+      "project": {
+        "fieldname": "Project",
+        "transform": "sap_project_link"
+      },
+      "voucher_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "External Journal Entry"
+        }
+      },
+      "voucher_no": {
+        "fieldname": "TransNum",
+        "transform": "staged_document",
+        "transform_config": {
+          "prefix": "",
+          "doctype": "External Journal Entry"
+        }
+      },
+      "against_voucher_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "External Journal Entry"
+        }
+      },
+      "against_voucher_no": {
+        "fieldname": "TransNum",
+        "transform": "staged_document",
+        "transform_config": {
+          "prefix": "",
+          "doctype": "External Journal Entry"
+        }
+      },
+      "account_currency": {
+        "fieldname": "ControlAccount",
+        "transform": "lookup",
+        "transform_config": {
+          "doctype": "Account",
+          "field": "account_number",
+          "return_field": "account_currency",
+          "company_context": true,
+          "required": true
+        }
+      },
+      "amount": {
+        "transform": "payment_ledger_amount",
+        "transform_config": {
+          "source_kind": "credit_note",
+          "currency_kind": "company"
+        }
+      },
+      "amount_in_account_currency": {
+        "transform": "payment_ledger_amount",
+        "transform_config": {
+          "source_kind": "credit_note",
+          "currency_kind": "account"
+        }
+      },
+      "delinked": {
+        "fieldname": "Cancelled",
+        "transform": "sap_cancelled"
+      },
+      "remarks": "JournalMemo"
+    },
+    "fetch_workers": 4,
+    "abbr_required": 1
+  },
+  {
+    "name": "SAP Payment Journal Party Detail",
+    "mapping_name": "SAP Payment Journal Party Detail",
+    "enabled": 1,
+    "sap_doctype": "JournalEntries",
+    "external_doctype": "External Payment Ledger Entry",
+    "erp_doctype": "Payment Ledger Entry",
+    "sap_filter": "OriginalJournal eq 'ttJournalEntry'",
+    "source_array_field": "JournalEntryLines",
+    "fetch_only": 0,
+    "raw_payload": 0,
+    "fetch_limit": 0,
+    "full_snapshot_sync": 0,
+    "creation_date_filter_field": null,
+    "date_filter_field": null,
+    "sap_id_field": "JdtNum+Line_ID",
+    "sap_id_prefix": "journal-party:",
+    "erp_sap_id_fieldname": null,
+    "field_mapping": {
+      "company": {
+        "transform": "context",
+        "transform_config": {
+          "key": "company"
+        }
+      },
+      "posting_date": {
+        "fieldname": "__parent_ReferenceDate",
+        "transform": "sap_date"
+      },
+      "due_date": {
+        "fieldname": "DueDate",
+        "transform": "sap_date"
+      },
+      "account_type": {
+        "fieldname": "AccountCode",
+        "transform": "lookup",
+        "transform_config": {
+          "doctype": "Account",
+          "field": "account_number",
+          "return_field": "account_type",
+          "company_context": true,
+          "required": true
+        }
+      },
+      "account": {
+        "fieldname": "AccountCode",
+        "transform": "lookup",
+        "transform_config": {
+          "doctype": "Account",
+          "field": "account_number",
+          "return_field": "name",
+          "company_context": true,
+          "required": true
+        }
+      },
+      "party_type": {
+        "fieldname": "ShortName",
+        "transform": "journal_party"
+      },
+      "party": {
+        "fieldname": "ShortName",
+        "transform": "journal_party"
+      },
+      "project": {
+        "fieldname": "ProjectCode",
+        "transform": "sap_project_link"
+      },
+      "voucher_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "External Journal Entry"
+        }
+      },
+      "voucher_no": {
+        "fieldname": "__parent_JdtNum",
+        "transform": "staged_document",
+        "transform_config": {
+          "prefix": "",
+          "doctype": "External Journal Entry"
+        }
+      },
+      "voucher_detail_no": "Line_ID",
+      "against_voucher_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "External Journal Entry"
+        }
+      },
+      "against_voucher_no": {
+        "fieldname": "__parent_JdtNum",
+        "transform": "staged_document",
+        "transform_config": {
+          "prefix": "",
+          "doctype": "External Journal Entry"
+        }
+      },
+      "account_currency": {
+        "fieldname": "AccountCode",
+        "transform": "lookup",
+        "transform_config": {
+          "doctype": "Account",
+          "field": "account_number",
+          "return_field": "account_currency",
+          "company_context": true,
+          "required": true
+        }
+      },
+      "amount": {
+        "transform": "journal_ledger_amount",
+        "transform_config": {
+          "currency_kind": "company"
+        }
+      },
+      "amount_in_account_currency": {
+        "transform": "journal_ledger_amount",
+        "transform_config": {
+          "currency_kind": "account"
+        }
+      },
+      "delinked": {
+        "transform": "constant",
+        "transform_config": {
+          "value": 0
+        }
+      },
+      "remarks": "LineMemo"
+    },
+    "fetch_workers": 4,
+    "cursor_field": "JdtNum",
+    "abbr_required": 1
+  },
+  {
     "name": "SAP Payment Purchase Down Payment Detail",
     "mapping_name": "SAP Payment Purchase Down Payment Detail",
     "enabled": 1,
@@ -5308,7 +5588,7 @@
       },
       "delinked": {
         "fieldname": "Cancelled",
-        "transform": "sap_bool"
+        "transform": "sap_cancelled"
       },
       "remarks": "JournalMemo"
     }
@@ -5441,7 +5721,7 @@
       },
       "delinked": {
         "fieldname": "Cancelled",
-        "transform": "sap_bool"
+        "transform": "sap_cancelled"
       },
       "remarks": "JournalMemo"
     },
@@ -5573,7 +5853,7 @@
       },
       "delinked": {
         "fieldname": "Cancelled",
-        "transform": "sap_bool"
+        "transform": "sap_cancelled"
       },
       "remarks": "JournalMemo"
     },

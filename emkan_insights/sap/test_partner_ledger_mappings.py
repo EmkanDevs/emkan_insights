@@ -168,3 +168,23 @@ class TestPartnerLedgerMappings(FrappeTestCase):
 		mapping = SimpleNamespace(erp_doctype=doctype, field_mapping=definition["field_mapping"])
 		with patch.object(Mapper, "fill_item_uoms"):
 			return Mapper(mapping, context={"company": "Example", "currency": "SAR", "configuration_name": "Example"}).map(row)
+
+
+class TestProjectStatusMapping(FrappeTestCase):
+	def test_project_status_follows_sap_active_flag(self):
+		path = Path(frappe.get_app_path("emkan_insights", "sap", "mapping_catalog.json"))
+		catalog = {entry["name"]: entry for entry in json.loads(path.read_text())}
+		mapping = SimpleNamespace(erp_doctype="Project", field_mapping=catalog["SAP Project"]["field_mapping"])
+		mapper = Mapper(mapping, context={"company": "Example"})
+		self.assertEqual(mapper.map({"Code": "P1", "Name": "P", "Active": "tYES"})["status"], "Open")
+		self.assertEqual(mapper.map({"Code": "P1", "Name": "P", "Active": "tNO"})["status"], "Completed")
+
+
+class TestSalesStageMapping(FrappeTestCase):
+	def test_sales_stage_is_named_by_stage_name(self):
+		# SAP numbers stages from 1 in every company; naming by number made companies overwrite each other.
+		path = Path(frappe.get_app_path("emkan_insights", "sap", "mapping_catalog.json"))
+		catalog = {entry["name"]: entry for entry in json.loads(path.read_text())}
+		mapping = SimpleNamespace(erp_doctype="Sales Stage", field_mapping=catalog["SAP Sales Stage"]["field_mapping"])
+		mapped = Mapper(mapping, context={"company": "Example"}).map({"SequenceNo": 1, "Name": "Quotation"})
+		self.assertEqual((mapped["name"], mapped["stage_name"]), ("Quotation", "Quotation"))

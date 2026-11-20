@@ -22,11 +22,14 @@ def get_mapped_data(
 	configuration_name: str | None = None,
 	row_name: str | None = None,
 	only_ids: list[int | str] | None = None,
+	cursor_range: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
 	"""Fetch, map and stage SAP records.
 
 	only_ids refetches just those SAP keys. It leaves last_sync and the fetch cursor
 	alone, so it can repair rows that failed mapping without a snapshot refetch.
+	cursor_range (after, up to) fetches one slice of a cursor mapping, such as journals
+	by JdtNum, so a full load never holds a whole company's journals in memory.
 	"""
 	mapping_doc = frappe.get_doc("SAP Doctype Mapping", mapping_name)
 	if not mapping_doc.enabled:
@@ -35,7 +38,7 @@ def get_mapped_data(
 	configuration = _get_configuration(mapping_name, configuration_name)
 	row = _get_mapping_row(configuration.name, mapping_name, row_name)
 	window_end = now_datetime()
-	automatic_window = not from_date and not to_date and only_ids is None
+	automatic_window = not from_date and not to_date and only_ids is None and cursor_range is None
 	uses_cursor = (
 		bool(getattr(mapping_doc, "cursor_field", None)) and not mapping_doc.full_snapshot_sync
 		and only_ids is None
@@ -44,6 +47,8 @@ def get_mapped_data(
 	if uses_cursor:
 		# An explicit date window is a request for a full refresh, so it skips the cursor.
 		cursor_after = _staged_cursor(mapping_doc, configuration.name) if automatic_window else None
+		if cursor_range is not None:
+			cursor_after = int(cursor_range[0])
 	elif automatic_window and row and row.last_sync and not mapping_doc.full_snapshot_sync:
 		from_date = getdate(row.last_sync).isoformat()
 		to_date = getdate(window_end).isoformat()
@@ -53,9 +58,16 @@ def get_mapped_data(
 	if only_ids is not None:
 		records = fetch(client, mapping_doc, only_ids=only_ids)
 	elif uses_cursor:
-		records = fetch(client, mapping_doc, from_date, to_date, cursor_after=cursor_after)
+		records = fetch(
+			client, mapping_doc, from_date, to_date, cursor_after=cursor_after,
+			cursor_before=int(cursor_range[1]) if cursor_range is not None else None,
+		)
 	else:
 		records = fetch(client, mapping_doc, from_date, to_date)
+	if mapping_doc.name == "SAP Payment Journal Party Detail":
+		covered = []
+		records = _lines_on_ledger_accounts(records, configuration.company, configuration.name, covered)
+		_remove_covered_journal_rows(mapping_doc, configuration, covered)
 	account_parents = (
 		{str(record["Code"]): record.get("FatherAccountKey") for record in records if record.get("Code")}
 		if mapping_doc.name == "SAP Account" else {}
@@ -65,6 +77,15 @@ def get_mapped_data(
 		if mapping_doc.name == "SAP Account" else {}
 	)
 	account_party_types = _account_party_types(client) if mapping_doc.name == "SAP Account" else {}
+	account_category_sources = _account_category_sources(client) if mapping_doc.name == "SAP Account" else {}
+	account_categories = (
+		{str(record["Code"]): record.get("Category") for record in records if record.get("Code")}
+		if mapping_doc.name == "SAP Account" else {}
+	)
+	account_children = {}
+	for code, parent in account_parents.items():
+		if parent:
+			account_children.setdefault(str(parent), []).append(code)
 	mapper = None if getattr(mapping_doc, "raw_payload", False) else Mapper(
 		mapping_doc,
 		context={
@@ -81,6 +102,9 @@ def get_mapped_data(
 			"account_parents": account_parents,
 			"account_names": account_names,
 			"account_party_types": account_party_types,
+			"account_category_sources": account_category_sources,
+			"account_categories": account_categories,
+			"account_children": account_children,
 		},
 	)
 	_prime_references(mapping_doc, mapper, records)
@@ -104,6 +128,79 @@ def get_mapped_data(
 	if only_ids is None:
 		_mark_completed(row, window_end, result, automatic_window)
 	return result
+
+
+def _lines_on_ledger_accounts(
+	records: list[dict], company: str, configuration: str | None = None, covered: list | None = None,
+) -> list[dict]:
+	from emkan_insights.sap.review_mappings import JOURNAL_PARTY_TYPES, JOURNAL_PAYMENT_TYPES
+
+	"""Keep journal lines posted to accounts ERPNext types Payable or Receivable.
+
+	SAP puts the partner on any control account, but ERPNext only keeps a party, and so a
+	Payment Ledger Entry, for these two account types (the GL Entry mapping does the same).
+	Lines a document mapping already puts in the ledger are left out.
+	"""
+	codes = set(frappe.get_all(
+		"Account",
+		filters={"company": company, "account_type": ["in", ["Payable", "Receivable"]], "account_number": ["is", "set"]},
+		pluck="account_number", limit_page_length=0,
+	))
+	records = [record for record in records if str(record.get("AccountCode")) in codes]
+	payment_ids = {
+		f"{JOURNAL_PAYMENT_TYPES[record['__parent_OriginalJournal']]}{record.get('__parent_Original')}"
+		for record in records if record.get("__parent_OriginalJournal") in JOURNAL_PAYMENT_TYPES
+	}
+	staged = set(frappe.get_all(
+		"External Payment Ledger Entry",
+		filters={"external_sap_configuration": configuration, "remote_id": ["in", list(payment_ids)]},
+		pluck="remote_id", limit_page_length=0,
+	)) if payment_ids and configuration else set()
+	kept = []
+	for record in records:
+		journal_type = record.get("__parent_OriginalJournal")
+		if journal_type in JOURNAL_PAYMENT_TYPES:
+			payment_id = f"{JOURNAL_PAYMENT_TYPES[journal_type]}{record.get('__parent_Original')}"
+			if payment_id in staged:
+				if covered is not None:
+					covered.append(record)
+				continue
+		elif journal_type is not None and journal_type not in JOURNAL_PARTY_TYPES:
+			continue
+		kept.append(record)
+	return kept
+
+
+def _remove_covered_journal_rows(mapping_doc, configuration, records: list[dict]) -> None:
+	"""Delete journal party rows staged before the payment behind them was staged.
+
+	A receipt or vendor payment journal line is kept only while its payment is not staged.
+	Once the payment arrives the line is dropped, but a row staged earlier would stay: it
+	can carry a mapping error that blocks the whole mapping, or put the payment in the
+	ledger twice.
+	"""
+	if not records:
+		return
+	remote_ids = [
+		f"{mapping_doc.sap_id_prefix or ''}{_sap_record_id(record, mapping_doc.sap_id_field)}"
+		for record in records
+	]
+	stale = frappe.get_all(
+		mapping_doc.external_doctype,
+		filters={"external_sap_configuration": configuration.name, "remote_id": ["in", remote_ids]},
+		pluck="remote_id", limit_page_length=0,
+	)
+	if not stale:
+		return
+	abbr = frappe.get_cached_value("Company", configuration.company, "abbr")
+	frappe.db.delete(
+		mapping_doc.external_doctype,
+		{"external_sap_configuration": configuration.name, "remote_id": ["in", stale]},
+	)
+	frappe.db.delete(
+		"Payment Ledger Entry",
+		{"company": configuration.company, "name": ["in", [*stale, *(f"{abbr}-{remote_id}" for remote_id in stale)]]},
+	)
 
 
 def _staged_cursor(mapping_doc, configuration_name: str) -> int | None:
@@ -151,6 +248,13 @@ def _batch_sap_ids(mapping_doc, records: list[dict]) -> list[str]:
 	prefix = getattr(mapping_doc, "sap_id_prefix", "") or ""
 	ids = (_sap_record_id(record, mapping_doc.sap_id_field) for record in records)
 	return [f"{prefix}{raw_id}" for raw_id in ids if raw_id not in (None, "")]
+
+
+def _account_category_sources(client: SAPB1Client) -> dict[str, str]:
+	return {
+		str(row["CategoryCode"]): row.get("CategorySource")
+		for row in client.fetch_all("AccountCategory", {"$select": "CategoryCode,CategorySource"})
+	}
 
 
 def _account_party_types(client: SAPB1Client) -> dict[str, str]:

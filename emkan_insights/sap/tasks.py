@@ -68,6 +68,7 @@ def enqueue_sap_master_sync() -> dict[str, int]:
 def synchronize_sap_data(
 	row_name: str, *, continue_on_sync_error: bool = False, fetch_only: bool = False,
 	from_date: str | None = None, to_date: str | None = None,
+	cursor_range: tuple[int, int] | None = None,
 ) -> dict:
 	if bool(from_date) != bool(to_date):
 		raise frappe.ValidationError("from_date and to_date must be provided together.")
@@ -87,6 +88,8 @@ def synchronize_sap_data(
 		_log_fetch(row, "Started")
 		mapping = frappe.get_doc("SAP Doctype Mapping", row.sap_mapping)
 		fetch_options = {"from_date": from_date, "to_date": to_date} if from_date else {}
+		if cursor_range is not None:
+			fetch_options = {"cursor_range": tuple(cursor_range)}
 		if not fetch_options and not mapping.full_snapshot_sync and not getattr(mapping, "cursor_field", None) and (
 			_has_staged_mapping_errors(mapping, row.parent)
 			or (getattr(row, "last_sync", None) and _has_empty_staging(mapping, row.parent))
@@ -411,6 +414,14 @@ def _sync_mapping_and_reconcile(
 	if getattr(mapping, "fetch_only", False):
 		raise frappe.ValidationError(f"SAP mapping {mapping.name} is fetch only.")
 	result = sync_mapping(row.name, remote_ids=remote_ids)
+	if getattr(mapping, "erp_doctype", None) == "Stock Ledger Entry":
+		result["non_stock_rows_removed"] = remove_non_stock_ledger_rows(row.parent)
+		from emkan_insights.sap.stock_valuation import enqueue_company
+
+		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
+		# A full load values each company once at its end (see sap.full_load).
+		if company and not frappe.flags.get("skip_sap_stock_valuation"):
+			enqueue_company(company)
 	if mapping.name == "SAP Fixed Asset":
 		from emkan_insights.sap.asset_acquisition import (
 			reconcile_asset_acquisitions,
@@ -436,6 +447,20 @@ def _sync_mapping_and_reconcile(
 			result["deletion_reconciliation"] = reconcile_mapping_deletions(row.name, remote_ids=remote_ids)
 	_log_document_sync_completed(row, result)
 	return result
+
+
+def remove_non_stock_ledger_rows(configuration_name: str) -> int:
+	"""SAP documents also carry non-inventory items; ERPNext keeps no stock ledger for them."""
+	company = frappe.db.get_value("External SAP Configuration", configuration_name, "company")
+	if not company:
+		return 0
+	frappe.db.sql(
+		"""delete sle from `tabStock Ledger Entry` sle
+		join `tabItem` item on item.name = sle.item_code
+		where sle.company = %s and item.is_stock_item = 0""",
+		company,
+	)
+	return frappe.db._cursor.rowcount
 
 
 def _log_configuration_started(configuration_name: str, operation: str) -> None:

@@ -245,7 +245,10 @@ def _validate_rule(target_field: str, rule: Any) -> None:
 		"purchase_order_request_link",
 		"purchase_invoice_receipt_link",
 		"stock_entry_voucher",
+		"sap_stock_value",
 		"payment_ledger_amount",
+		"sap_cancelled",
+		"journal_ledger_amount",
 		"sap_opportunity_party",
 	}:
 		raise frappe.ValidationError(f"Unsupported SAP mapping transform: {transform}")
@@ -304,6 +307,7 @@ def _validate_rule(target_field: str, rule: Any) -> None:
 		"sap_sales_tax_rows",
 		"collection_value_map",
 		"payment_ledger_amount",
+		"journal_ledger_amount",
 	}:
 		return
 	if transform == "none" and "default" in rule and not rule.get("fieldname"):

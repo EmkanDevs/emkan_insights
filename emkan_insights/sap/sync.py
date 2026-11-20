@@ -417,6 +417,8 @@ def _prepare_source_row(
 		_fill_journal_entry_fields(raw, str(source_row.remote_id))
 	elif context.target_doctype == "GL Entry":
 		_fill_gl_entry_fields(context, raw, str(source_row.remote_id))
+	elif context.target_doctype in LEDGER_DOCTYPES:
+		_fill_ledger_fields(context.target_doctype, raw)
 	Mapper.fill_item_uoms(context.target_doctype, raw)
 	if context.target_doctype == "Warehouse" and target_name:
 		document = _prepare_document_tree(context.bulk, raw, prefix_name=False)
@@ -426,6 +428,20 @@ def _prepare_source_row(
 		for account in document.get("Journal Entry Account", []):
 			account["docstatus"] = 1
 	return document
+
+
+LEDGER_DOCTYPES = ("Stock Ledger Entry", "Payment Ledger Entry")
+
+
+def _fill_ledger_fields(doctype: str, raw: dict) -> None:
+	"""ERPNext ledger rows are always submitted; reports skip drafts and filter on posting_datetime.
+
+	SAP stock documents carry no posting time, so the day starts at midnight.
+	"""
+	raw["docstatus"] = 1
+	if doctype == "Stock Ledger Entry" and raw.get("posting_date"):
+		raw["posting_time"] = raw.get("posting_time") or "00:00:00"
+		raw["posting_datetime"] = f"{str(raw['posting_date'])[:10]} {raw['posting_time']}"
 
 
 def _fill_journal_entry_fields(raw: dict, sap_id: str) -> None:
@@ -612,9 +628,18 @@ def _skip_conflicting_unique_values(
 			and owner != parent["name"]
 		), None)
 		if conflict and context.target_doctype == "Project" and conflict[0] == "project_name":
-			# SAP project names repeat across project codes; keep both by appending the code.
-			unique_name = f"{parent['project_name']} ({source_row.remote_id})"
-			if not owners_by_field["project_name"].get(_unique_value_key(unique_name)):
+			# SAP project names repeat across project codes and companies; keep both by
+			# appending the code, or the prefixed ERPNext name when another company has the code too.
+			unique_name = next((
+				candidate
+				for candidate in (
+					f"{parent['project_name']} ({source_row.remote_id})",
+					f"{parent['project_name']} ({parent['name']})",
+				)
+				if not owners_by_field["project_name"].get(_unique_value_key(candidate))
+				and not frappe.db.exists(context.target_doctype, {"project_name": candidate, "name": ["!=", parent["name"]]})
+			), None)
+			if unique_name:
 				parent["project_name"] = unique_name
 				conflict = None
 		if conflict:

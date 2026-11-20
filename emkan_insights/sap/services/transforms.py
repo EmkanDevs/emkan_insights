@@ -23,6 +23,10 @@ def apply_transform(value: Any, rule: dict[str, Any], context: dict[str, Any] | 
 		return sap_date(parent.get(rule["fieldname"]))
 	if transform == "sap_bool":
 		return sap_bool(value)
+	if transform == "sap_cancelled":
+		return int(is_cancelled((context or {}).get("source") or {}))
+	if transform == "journal_ledger_amount":
+		return journal_ledger_amount(rule, context or {})
 	if transform == "sap_bool_not":
 		return int(not sap_bool(value))
 	if transform == "lookup":
@@ -117,6 +121,8 @@ def apply_transform(value: Any, rule: dict[str, Any], context: dict[str, Any] | 
 		return purchase_invoice_receipt_link(context or {})
 	if transform == "stock_entry_voucher":
 		return stock_entry_voucher(value, rule)
+	if transform == "sap_stock_value":
+		return sap_stock_value(value, rule, context or {})
 	if transform == "payment_ledger_amount":
 		return payment_ledger_amount(rule, context or {})
 	if transform == "sap_opportunity_party":
@@ -151,6 +157,40 @@ def sap_bool(value: Any) -> int:
 	if isinstance(value, bool):
 		return int(value)
 	return int(str(value or "").strip().lower() in {"tyes", "yes", "y", "true", "1"})
+
+
+def is_cancelled(source: dict[str, Any]) -> bool:
+	"""True for a cancelled SAP document and for the document SAP posts to cancel it.
+
+	SAP cancels a posted document by creating a second one (CancelStatus csCancellation) that
+	reverses the first, and flags the original (Cancelled tYES, CancelStatus csYes). Both leave
+	the ledger together, so both are treated as cancelled.
+	"""
+	return bool(sap_bool(source.get("Cancelled")) or source.get("CancelStatus") == "csCancellation")
+
+
+def journal_ledger_amount(rule: dict[str, Any], context: dict[str, Any]) -> float:
+	"""Signed Payment Ledger Entry amount of a journal line posted to a customer or supplier.
+
+	Payable accounts grow with credits, receivable accounts with debits, as in the other
+	Payment Ledger Entry sources.
+	"""
+	source = context.get("source") or {}
+	currency_kind = _transform_config(rule).get("currency_kind")
+	if currency_kind not in {"company", "account"}:
+		raise frappe.ValidationError("Journal ledger amount requires company or account currency.")
+	account = _memo_get_value(
+		context, "Account", {"account_number": source.get("AccountCode"), "company": context.get("company")},
+		"account_type",
+	)
+	if account not in {"Payable", "Receivable"}:
+		raise frappe.ValidationError(f"Journal account {source.get('AccountCode')} is not Payable or Receivable.")
+	debit_field, credit_field = ("Debit", "Credit")
+	if currency_kind == "account" and source.get("FCCurrency"):
+		debit_field, credit_field = ("FCDebit", "FCCredit")
+	debit = _decimal_value(source.get(debit_field), "journal debit")
+	credit = _decimal_value(source.get(credit_field), "journal credit")
+	return float(credit - debit if account == "Payable" else debit - credit)
 
 
 def _memo_get_value(context, doctype, filters, fieldname, *, as_dict=False):
@@ -346,7 +386,16 @@ def staged_document(value: Any, rule: dict[str, Any], context: dict[str, Any]) -
 
 def payment_allocation_reference(value: Any, rule: dict[str, Any], context: dict[str, Any]) -> str:
 	source = context.get("source") or {}
-	if source.get("InvoiceType") in {"it_PaymentAdvice", "it_PurchaseCreditNote"}:
+	target = (_transform_config(rule).get("targets") or {}).get(str(source.get("InvoiceType"))) or {}
+	if target.get("journal_of"):
+		# A down payment or credit note is in the ledger through its SAP journal.
+		resolver = context.get("sap_references")
+		if resolver is None:
+			raise frappe.ValidationError("SAP document journal needs a source connection.")
+		value = resolver.document_journal(target["journal_of"], value)
+	elif target.get("doctype") == "External Journal Entry" and source.get("InvoiceType") in {"it_Receipt", "it_PaymentAdvice"}:
+		pass  # SAP gives the payment's journal ID itself.
+	elif source.get("InvoiceType") in {"it_PaymentAdvice", "it_PurchaseCreditNote"}:
 		resolver = context.get("sap_references")
 		if resolver is None:
 			raise frappe.ValidationError("SAP payment adjustment needs a source connection.")
@@ -453,11 +502,32 @@ def purchase_invoice_receipt_link(context: dict[str, Any]) -> str | None:
 	return item.name
 
 
+STOCK_VOUCHER_PREFIXES = {
+	"receipt:", "issue:", "transfer:", "posting:",
+	# SAP documents that move stock but have no ERPNext voucher of their own.
+	"credit:", "purchase-credit:", "purchase-return:", "opening:", "revaluation:",
+}
+
+
 def stock_entry_voucher(value: Any, rule: dict[str, Any]) -> str:
 	prefix = _transform_config(rule).get("prefix")
-	if prefix not in {"receipt:", "issue:"} or value in (None, ""):
+	if prefix not in STOCK_VOUCHER_PREFIXES or value in (None, ""):
 		raise frappe.ValidationError("SAP stock entry voucher needs a supported type and DocEntry.")
 	return f"{prefix}{value}"
+
+
+def sap_stock_value(value: Any, rule: dict[str, Any], context: dict[str, Any]) -> float:
+	"""Inventory value SAP posted for one document line, signed like the stock movement.
+
+	Line totals exclude the header discount; SAP posts the discounted amount to inventory.
+	"""
+	config = _transform_config(rule)
+	amount = _decimal_value(value or 0, rule.get("fieldname") or "SAP stock value")
+	if config.get("header_discount"):
+		source = context.get("source") or {}
+		discount = _decimal_value(source.get("__parent_DiscountPercent") or 0, "DiscountPercent")
+		amount = amount * (1 - discount / 100)
+	return float(round(amount * int(config.get("sign", 1)), 6))
 
 
 def payment_ledger_amount(rule: dict[str, Any], context: dict[str, Any]) -> float:
@@ -473,7 +543,14 @@ def payment_ledger_amount(rule: dict[str, Any], context: dict[str, Any]) -> floa
 
 	if source_kind == "invoice":
 		amount = _invoice_ledger_amount(source, currency_kind, context)
-		cancelled = source.get("Cancelled")
+		cancelled = is_cancelled(source)
+	elif source_kind == "credit_note":
+		# A purchase credit note reduces what is owed, so it is the negative of an invoice.
+		amount = _invoice_ledger_amount(source, currency_kind, context)
+		if amount < 0:
+			raise frappe.ValidationError("SAP credit note total cannot be negative.")
+		amount = -amount
+		cancelled = is_cancelled(source)
 	elif source_kind == "payment":
 		amount = -_payment_unallocated_amount(source, currency_kind, context)
 		cancelled = source.get("Cancelled")
@@ -516,6 +593,13 @@ def _payment_unallocated_amount(
 			f"SAP payment {source.get('DocEntry')} applies {applied} but payment methods total {paid}."
 		)
 	return max(paid - applied, Decimal(0))
+
+
+def _verify_payment_posting(payment: dict[str, Any], paid: Decimal, context: dict[str, Any]) -> None:
+	resolver = context.get("sap_references")
+	if resolver is None:
+		raise frappe.ValidationError("SAP overapplied payment needs a source journal connection.")
+	resolver.verify_payment_posting(payment, paid)
 
 
 def _validate_payment_allocations(
@@ -564,8 +648,10 @@ def _allocation_overage(
 ) -> Decimal:
 	"""Overage to remove from this row so allocations never exceed what was paid.
 
-	SAP can apply a few riyals more than the payment methods total (rounding or discounts).
-	The small excess is taken from the last positive allocation line.
+	SAP can apply more than the payment methods total (rounding, discounts, or a journal
+	line applied in full). Its journal still posts only what was paid to the partner, so
+	the excess is taken off the last positive allocation lines. An excess above a few
+	riyals is accepted only when SAP's journal shows the paid amount on the partner.
 	"""
 	rows = payment.get("PaymentInvoices") or []
 	if not isinstance(rows, list) or not rows or payment.get("DocCurrency") != context.get("currency"):
@@ -575,16 +661,23 @@ def _allocation_overage(
 		return Decimal(0)
 	amounts = [_raw_payment_allocation_amount(line, payment, currency_kind, context) for line in rows]
 	overage = sum(amounts, Decimal(0)) - paid
-	if not Decimal("0.01") < overage <= MAX_ALLOCATION_ROUNDING:
+	if overage <= Decimal("0.01"):
 		return Decimal(0)
-	last_positive = max((i for i, amount in enumerate(amounts) if amount > 0), default=None)
-	if last_positive is None or amounts[last_positive] <= overage:
-		return Decimal(0)
-	target = rows[last_positive]
-	same = target is row or (
-		target.get("LineNum") is not None and target.get("LineNum") == row.get("LineNum")
-	)
-	return overage if same else Decimal(0)
+	if overage > MAX_ALLOCATION_ROUNDING and not sap_bool(payment.get("Cancelled")):
+		_verify_payment_posting(payment, paid, context)
+	reductions = {}
+	for index in range(len(rows) - 1, -1, -1):
+		if overage <= 0:
+			break
+		if amounts[index] > 0:
+			reductions[index] = min(amounts[index], overage)
+			overage -= reductions[index]
+	for index, target in enumerate(rows):
+		if target is row or (
+			target.get("LineNum") is not None and target.get("LineNum") == row.get("LineNum")
+		):
+			return reductions.get(index, Decimal(0))
+	return Decimal(0)
 
 
 def _raw_payment_allocation_amount(
@@ -621,7 +714,11 @@ def _raw_payment_allocation_amount(
 	resolver = context.get("sap_references")
 	if resolver is None:
 		raise frappe.ValidationError("SAP overapplied payment needs a source journal connection.")
-	resolver.verify_single_invoice_payment(payment, row, amount, paid)
+	try:
+		resolver.verify_single_invoice_payment(payment, row, amount, paid)
+	except frappe.ValidationError:
+		# The invoice total can differ by rounding; what SAP posted to the partner decides.
+		resolver.verify_payment_posting(payment, paid)
 	return paid
 
 
@@ -824,11 +921,44 @@ def sap_account_parent(value: Any, rule: dict[str, Any], context: dict[str, Any]
 
 
 def sap_account_report_type(rule: dict[str, Any], context: dict[str, Any]) -> str:
+	config = _transform_config(rule)
+	source = context.get("source") or {}
+	if report_type := _category_report_type(config, context, source.get("Category")):
+		return report_type
+	# Group accounts carry no SAP category, so they take the report type of their children.
+	child_types = {
+		report_type
+		for code in _account_descendants(str(source.get("Code") or ""), context)
+		if (report_type := _category_report_type(
+			config, context, (context.get("account_categories") or {}).get(code),
+		))
+	}
+	if len(child_types) == 1:
+		return child_types.pop()
 	root_type = (context.get("mapped_fields") or {}).get("root_type")
-	report_type = (_transform_config(rule).get("root_types") or {}).get(root_type)
+	report_type = (config.get("root_types") or {}).get(root_type)
 	if not report_type:
 		raise frappe.ValidationError(f"SAP Account root type {root_type or '<missing>'} has no ERPNext report type.")
 	return report_type
+
+
+def _category_report_type(config: dict[str, Any], context: dict[str, Any], category: Any) -> str | None:
+	if category in (None, ""):
+		return None
+	category_source = (context.get("account_category_sources") or {}).get(str(category))
+	return (config.get("category_sources") or {}).get(category_source)
+
+
+def _account_descendants(code: str, context: dict[str, Any]) -> list[str]:
+	children = context.get("account_children") or {}
+	found, pending = [], list(children.get(code, ()))
+	while pending:
+		current = pending.pop()
+		if current in found:
+			continue
+		found.append(current)
+		pending.extend(children.get(current, ()))
+	return found
 
 
 def sap_account_root_type(value: Any, rule: dict[str, Any], context: dict[str, Any]) -> str:
@@ -860,22 +990,40 @@ def sap_account_root_type(value: Any, rule: dict[str, Any], context: dict[str, A
 
 
 def sap_account_type(value: Any, rule: dict[str, Any], context: dict[str, Any]) -> str | None:
-	if value == "at_Revenues":
-		return "Income Account"
-	if value == "at_Expenses":
-		return "Expense Account"
-	if value != "at_Other":
+	if value not in {"at_Revenues", "at_Expenses", "at_Other"}:
 		raise frappe.ValidationError(f"SAP Account type {value} has no ERPNext account classification.")
 
+	source = context.get("source") or {}
+	config = rule.get("transform_config") or {}
 	company = context.get("company")
-	code = str((context.get("source") or {}).get("Code") or "")
-	if not company or not code:
-		raise frappe.ValidationError("SAP Account classification needs a company and account code.")
-	if party_type := (context.get("account_party_types") or {}).get(code):
-		return party_type
-	return _memo_get_value(
-		context, "Account", {"company": company, "account_number": code}, "account_type"
-	)
+	code = str(source.get("Code") or "")
+	if value == "at_Other":
+		if not company or not code:
+			raise frappe.ValidationError("SAP Account classification needs a company and account code.")
+		# Business-partner control accounts must stay Receivable/Payable.
+		if party_type := (context.get("account_party_types") or {}).get(code):
+			return party_type
+		# A type already set on the ERPNext account is kept; the category only fills blanks.
+		if existing := _memo_get_value(
+			context, "Account", {"company": company, "account_number": code}, "account_type"
+		):
+			return existing
+		return _sap_category_account_type(source, config.get("other_category_map"))
+
+	if category_type := _sap_category_account_type(source, config.get("category_map")):
+		return category_type
+	return "Income Account" if value == "at_Revenues" else "Expense Account"
+
+
+def _sap_category_account_type(source: dict[str, Any], category_map: dict[str, Any] | None) -> str | None:
+	"""ERPNext account type for the SAP account Category; None when the category has no mapping."""
+	category = source.get("Category")
+	account_type = (category_map or {}).get(str(category)) if category is not None else None
+	if isinstance(account_type, dict):
+		name = str(source.get("Name") or "").lower()
+		is_bank = any(word.lower() in name for word in account_type.get("bank_name_words") or [])
+		return account_type["bank"] if is_bank else account_type["default"]
+	return account_type
 
 
 def company_root_cost_center(context: dict[str, Any]) -> str:
@@ -916,6 +1064,8 @@ def matching_selling_price_list(rule: dict[str, Any], context: dict[str, Any]) -
 	currency = source.get(config.get("currency_field", "DocCurrency"))
 	if not customer or not currency:
 		raise frappe.ValidationError("Selling price list mapping requires a customer and currency.")
+	if "Customer" in context.get("prefixed_doctypes", ()):
+		customer = add_prefix(customer, context.get("company_abbr"))
 
 	default_price_list = frappe.db.get_value("Customer", customer, "default_price_list")
 	if default_price_list and frappe.db.exists(
@@ -938,6 +1088,10 @@ def matching_selling_price_list(rule: dict[str, Any], context: dict[str, Any]) -
 			limit_page_length=2,
 		)
 	if len(price_lists) != 1:
+		# SAP price lists often keep SAP's default currency, not the documents' one; the
+		# price list SAP assigns to the customer is still the right link.
+		if default_price_list and frappe.db.exists("Price List", {"name": default_price_list, "enabled": 1}):
+			return default_price_list
 		raise frappe.ValidationError(
 			f"ERPNext must have one enabled Price List in {currency} for customer {customer}."
 		)
