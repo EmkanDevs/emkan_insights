@@ -184,9 +184,12 @@ scheduler_events = {
 		"*/10 * * * *": [
 			"emkan_insights.sap.stock_ledger_backfill.ensure_running"
 		],
-		# "0 3 * * *": [
-		# 	"emkan_insights.sap.tasks.enqueue_sap_synchronization"
-		# ],
+		# Daily SAP fetch + sync for every External SAP Configuration, 03:00 site time
+		# (System Settings time zone, Asia/Riyadh). Runs on the long queue as one
+		# deduplicated job (sap_synchronize_all), so a slow run is never doubled.
+		"0 3 * * *": [
+			"emkan_insights.sap.tasks.enqueue_sap_synchronization"
+		],
         # # Phase 1 – fetch from remote site (enqueues background API calls)
         # "0 * * * *": [
         #     "emkan_insights.emkan_insights.scheduler.fetch_scheduler"
