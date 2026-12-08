@@ -24,7 +24,8 @@ from frappe.utils import cint, now_datetime
 
 from emkan_insights.sap.mapping_order import mapping_sort_key
 from emkan_insights.sap.stock_ledger_backfill import windows
-from emkan_insights.sap.tasks import _ensure_company_cost_centers, _mapping_lock_key, synchronize_sap_data
+from emkan_insights.sap.locks import wait_for_mapping_lock
+from emkan_insights.sap.tasks import _ensure_company_cost_centers, synchronize_sap_data
 
 RETRIES = 3
 JOURNAL_SLICE = 20000
@@ -191,7 +192,9 @@ def _run_slice(state: dict, configuration: str, row, piece: dict) -> None:
 	for attempt in range(1, RETRIES + 1):
 		started = time.monotonic()
 		try:
-			frappe.cache().delete(_mapping_lock_key(row.name))
+			# Wait for a run that holds the mapping (the daily pipeline, a manual sync) instead
+			# of taking its lock: two jobs on one mapping write the same rows.
+			wait_for_mapping_lock(row.name)
 			result = synchronize_sap_data(row.name, **piece)
 			frappe.db.commit()
 			if result.get("skipped"):

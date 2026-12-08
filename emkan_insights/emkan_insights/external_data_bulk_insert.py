@@ -29,6 +29,56 @@ class BulkInsertContext:
 	requested_by: str
 	source_site_url: str = ""
 	field_rules: dict | None = None
+	# Copied ERPNext documents carry the source site's child row names in fields such as
+	# so_detail; the SAP sync writes the local row names there itself, so it turns this off.
+	prefix_child_references: bool = True
+
+
+# Fields of a child row that name a row of another document's child table, and the DocType
+# that owns that table. Child rows are named with the company prefix when their parent
+# DocType is prefixed (see _prepare_document_tree), so these values need the same prefix.
+# None: the row's own parent DocType (Packed Item.parent_detail_docname).
+CHILD_ROW_REFERENCES = {
+	"so_detail": "Sales Order",
+	"sales_order_item": "Sales Order",
+	"sales_order_packed_item": "Sales Order",
+	"dn_detail": "Delivery Note",
+	"delivery_note_item": "Delivery Note",
+	"si_detail": "Sales Invoice",
+	"sales_invoice_item": "Sales Invoice",
+	"po_detail": "Purchase Order",
+	"purchase_order_item": "Purchase Order",
+	"pr_detail": "Purchase Receipt",
+	"purchase_receipt_item": "Purchase Receipt",
+	"purchase_invoice_item": "Purchase Invoice",
+	"material_request_item": "Material Request",
+	"quotation_item": "Quotation",
+	"supplier_quotation_item": "Supplier Quotation",
+	"request_for_quotation_item": "Request for Quotation",
+	"ste_detail": "Stock Entry",
+	"pick_list_item": "Pick List",
+	"pos_invoice_item": "POS Invoice",
+	"job_card_item": "Job Card",
+	"production_plan_item": "Production Plan",
+	"subcontracting_receipt_item": "Subcontracting Receipt",
+	"sco_rm_detail": "Subcontracting Order",
+	"parent_detail_docname": None,
+}
+
+# Key on the prepared parent row listing the child tables the source data carried.
+# It is not a column, so inserts and updates never write it.
+CHILD_TABLES_KEY = "__child_tables"
+
+
+def prefix_child_row_references(row: dict, prefix: str, abbr_doctypes) -> dict:
+	for fieldname, owner in CHILD_ROW_REFERENCES.items():
+		value = row.get(fieldname)
+		if not value:
+			continue
+		owner = owner or row.get("parenttype")
+		if owner in abbr_doctypes:
+			row[fieldname] = add_prefix(value, prefix)
+	return row
 
 
 @frappe.whitelist(methods=["POST"])
@@ -406,18 +456,20 @@ def _prepare_document_tree(
 		prefix_name=prefix_name,
 	)
 	rows_by_doctype = {context.target_doctype: [parent]}
+	table_fields = get_local_table_fields(context.target_doctype)
+	# An update replaces only these tables; others keep their rows (see _update_document_trees).
+	parent[CHILD_TABLES_KEY] = [field.fieldname for field in table_fields if field.fieldname in raw]
 
-	for table_field in get_local_table_fields(context.target_doctype):
+	for table_field in table_fields:
 		child_rows = raw.get(table_field.fieldname) or []
 		for index, child in enumerate(child_rows, start=1):
 			if not isinstance(child, dict):
 				continue
 			child = _prepare_standard_fields(child, context.requested_by, now)
-			if context.target_doctype == "Material Request" and table_field.fieldname == "items":
-				stable_key = f"{parent['name']}:{table_field.fieldname}:{child.get('idx') or index}"
-				child.setdefault("name", sha256(stable_key.encode()).hexdigest()[:10])
-			else:
-				child.setdefault("name", frappe.generate_hash(length=10))
+			# A row without a source name gets the same name on every sync, so links to it
+			# (so_detail, po_detail...) survive the delete and reinsert of an update.
+			stable_key = f"{parent['name']}:{table_field.fieldname}:{child.get('idx') or index}"
+			child.setdefault("name", sha256(stable_key.encode()).hexdigest()[:10])
 			child.update({
 				"parent": parent["name"],
 				"parenttype": context.target_doctype,
@@ -432,6 +484,8 @@ def _prepare_document_tree(
 				context.abbr_doctypes,
 				prefix_name=context.target_doctype in context.abbr_doctypes,
 			)
+			if context.prefix_child_references:
+				child = prefix_child_row_references(child, context.company_abbr, context.abbr_doctypes)
 			rows_by_doctype.setdefault(table_field.options, []).append(child)
 
 	return rows_by_doctype
@@ -553,7 +607,10 @@ def _update_document_trees(parent_doctype: str, documents: list[dict]) -> int:
 		chunk_size=PAGE_SIZE,
 		update_modified=False,
 	)
-	_clear_child_rows(parent_doctype, parent_names)
+	_clear_child_rows(parent_doctype, parent_names, {
+		tree[parent_doctype][0]["name"]: tree[parent_doctype][0].get(CHILD_TABLES_KEY)
+		for tree in documents
+	})
 	_insert_document_trees([
 		{doctype: rows for doctype, rows in tree.items() if doctype != parent_doctype}
 		for tree in documents
@@ -561,12 +618,30 @@ def _update_document_trees(parent_doctype: str, documents: list[dict]) -> int:
 	return len(documents)
 
 
-def _clear_child_rows(parent_doctype: str, parent_names: list[str]) -> None:
-	for table_field in get_local_table_fields(parent_doctype):
-		frappe.db.delete(
-			table_field.options,
-			{"parent": ["in", parent_names], "parenttype": parent_doctype},
-		)
+def _clear_child_rows(
+	parent_doctype: str, parent_names: list[str], tables_by_parent: dict | None = None,
+) -> None:
+	"""Delete the child rows an update replaces.
+
+	tables_by_parent lists, per parent, the tables its source data carried; a table the
+	data did not carry (an SAP mapping without Item Defaults, say) keeps its rows. A parent
+	without that list has every table cleared.
+	"""
+	tables_by_parent = tables_by_parent or {}
+	table_fields = get_local_table_fields(parent_doctype)
+	shared = {field.options for field in table_fields if sum(f.options == field.options for f in table_fields) > 1}
+	for table_field in table_fields:
+		names = [
+			name for name in parent_names
+			if tables_by_parent.get(name) is None or table_field.fieldname in tables_by_parent[name]
+		]
+		if not names:
+			continue
+		filters = {"parent": ["in", names], "parenttype": parent_doctype}
+		if table_field.options in shared:
+			# Two tables of one DocType (e.g. two lists of the same child rows): clear only this one.
+			filters["parentfield"] = table_field.fieldname
+		frappe.db.delete(table_field.options, filters)
 
 
 def _insert_document_trees(documents: list[dict]) -> int:

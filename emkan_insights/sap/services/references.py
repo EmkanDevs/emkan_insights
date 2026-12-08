@@ -6,6 +6,10 @@ from decimal import Decimal, InvalidOperation
 import frappe
 
 
+class SAPReferenceError(frappe.ValidationError):
+	"""A SAP reference does not resolve: the record it names is missing, ambiguous or differs."""
+
+
 class SAPReferenceResolver:
 	PURCHASE_REQUEST_TYPE = 1470000113
 	PURCHASE_QUOTATION_TYPE = 540000006
@@ -29,7 +33,7 @@ class SAPReferenceResolver:
 			rows = self._preloaded(entity, key)
 			matches = rows.get(self._index_value(value, config.get("key_type", "string")), [])
 			if len(matches) != 1 or field not in matches[0]:
-				raise frappe.ValidationError(f"SAP reference {entity}.{key} did not resolve uniquely.")
+				raise SAPReferenceError(f"SAP reference {entity}.{key} did not resolve uniquely.")
 			self.cache[cache_key] = matches[0][field]
 		if cache_key not in self.cache:
 			payload = self.client.get(
@@ -38,7 +42,7 @@ class SAPReferenceResolver:
 			)
 			rows = payload.get("value")
 			if not isinstance(rows, list) or len(rows) != 1 or field not in rows[0]:
-				raise frappe.ValidationError(f"SAP reference {entity}.{key} did not resolve uniquely.")
+				raise SAPReferenceError(f"SAP reference {entity}.{key} did not resolve uniquely.")
 			self.cache[cache_key] = rows[0][field]
 		return self.cache[cache_key]
 
@@ -339,14 +343,14 @@ class SAPReferenceResolver:
 	def _base_document_line(self, line: dict, base_type: int) -> tuple[str, int, dict]:
 		document_id, line_number = line.get("BaseEntry"), line.get("BaseLine")
 		if any(isinstance(value, bool) or not str(value).isdigit() for value in (document_id, line_number)):
-			raise frappe.ValidationError("SAP base document reference has an invalid entry or line.")
+			raise SAPReferenceError("SAP base document reference has an invalid entry or line.")
 		lines = self.resolve(document_id, {
 			"entity": self.BASE_ENTITIES[base_type], "key": "DocEntry",
 			"value_field": self.BASE_LINES.get(base_type, "DocumentLines"), "key_type": "integer",
 		})
 		index, base = self._document_line(lines, int(line_number))
 		if line.get("ItemCode") and base.get("ItemCode") != line.get("ItemCode"):
-			raise frappe.ValidationError(f"SAP line item differs from base document {document_id} line {line_number}.")
+			raise SAPReferenceError(f"SAP line item differs from base document {document_id} line {line_number}.")
 		return str(document_id), index + 1, base
 
 	def prime_base_documents(self, documents: list[dict], base_types, lines_field: str = "DocumentLines") -> None:
@@ -404,10 +408,10 @@ class SAPReferenceResolver:
 	@staticmethod
 	def _document_line(lines, line_number):
 		if not isinstance(lines, list) or line_number is None:
-			raise frappe.ValidationError("SAP source document lines are missing.")
+			raise SAPReferenceError("SAP source document lines are missing.")
 		matches = [(index, line) for index, line in enumerate(lines) if line.get("LineNum") == line_number]
 		if len(matches) != 1:
-			raise frappe.ValidationError("SAP source document line did not resolve uniquely.")
+			raise SAPReferenceError("SAP source document line did not resolve uniquely.")
 		return matches[0]
 
 	def exists(self, value, config) -> int:

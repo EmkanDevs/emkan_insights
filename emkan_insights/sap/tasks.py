@@ -8,6 +8,7 @@ import frappe
 from frappe.utils import cint, nowdate
 
 from emkan_insights.sap.cancellation_differences import PAIR_TAGS, sync_cancellation_differences
+from emkan_insights.sap.locks import MappingLock, mapping_lock_key
 from emkan_insights.sap.document_cancellation import (
 	GL_VOUCHER_TYPES,
 	sync_gl_cancellation,
@@ -18,6 +19,8 @@ from emkan_insights.sap.services import get_mapped_data
 from emkan_insights.sap.sync import sync_mapping
 
 
+# RQ timeout of a single manually queued mapping job. The mapping lock itself is renewed
+# while a job runs and expires soon after it dies (see sap.locks).
 FETCH_LOCK_TTL = 2 * 60 * 60
 CONFIGURATION_SYNC_TIMEOUT = 24 * 60 * 60
 
@@ -82,9 +85,8 @@ def synchronize_sap_data(
 	if row.parenttype != "External SAP Configuration" or row.parentfield != "mappings":
 		raise frappe.ValidationError("The selected row does not belong to an External SAP Configuration.")
 
-	# Share the lock with workers already running the previous job name.
-	lock_key = _mapping_lock_key(row.name)
-	if not frappe.cache().set(lock_key, "1", nx=True, ex=FETCH_LOCK_TTL):
+	lock = MappingLock(row.name)
+	if not lock.acquire():
 		result = {"skipped": True, "reason": "A synchronization is already running for this mapping."}
 		_log_fetch(row, "Skipped", result=result)
 		return result
@@ -138,7 +140,7 @@ def synchronize_sap_data(
 				return result
 		raise
 	finally:
-		frappe.cache().delete(lock_key)
+		lock.release()
 	return result
 
 
@@ -398,8 +400,8 @@ def sync_sap_data(row_name: str) -> dict:
 	if row.parenttype != "External SAP Configuration" or row.parentfield != "mappings":
 		raise frappe.ValidationError("The selected row does not belong to an External SAP Configuration.")
 
-	lock_key = _mapping_lock_key(row.name)
-	if not frappe.cache().set(lock_key, "1", nx=True, ex=FETCH_LOCK_TTL):
+	lock = MappingLock(row.name)
+	if not lock.acquire():
 		return {"status": "skipped", "reason": "A fetch or sync is already running."}
 
 	try:
@@ -410,7 +412,7 @@ def sync_sap_data(row_name: str) -> dict:
 		_log_document_sync_failed(row, traceback)
 		raise
 	finally:
-		frappe.cache().delete(lock_key)
+		lock.release()
 
 
 def _sync_mapping_and_reconcile(
@@ -423,12 +425,6 @@ def _sync_mapping_and_reconcile(
 	result = sync_mapping(row.name, remote_ids=remote_ids)
 	if getattr(mapping, "erp_doctype", None) == "Stock Ledger Entry":
 		result["non_stock_rows_removed"] = remove_non_stock_ledger_rows(row.parent)
-		from emkan_insights.sap.stock_valuation import enqueue_company
-
-		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
-		# A full load values each company once at its end (see sap.full_load).
-		if company and not frappe.flags.get("skip_sap_stock_valuation"):
-			enqueue_company(company)
 	erp_doctype = getattr(mapping, "erp_doctype", None)
 	if erp_doctype == "GL Entry" or erp_doctype in GL_VOUCHER_TYPES:
 		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
@@ -474,6 +470,14 @@ def _sync_mapping_and_reconcile(
 			result["deletion_reconciliation"] = reconcile_mapping_deletions(row.name)
 		else:
 			result["deletion_reconciliation"] = reconcile_mapping_deletions(row.name, remote_ids=remote_ids)
+	if getattr(mapping, "erp_doctype", None) == "Stock Ledger Entry":
+		from emkan_insights.sap.stock_valuation import enqueue_company
+
+		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
+		# Valued after deletions, so removed rows do not feed the replay.
+		# A full load values each company once at its end (see sap.full_load).
+		if company and not frappe.flags.get("skip_sap_stock_valuation"):
+			enqueue_company(company)
 	_log_document_sync_completed(row, result)
 	return result
 
@@ -586,7 +590,7 @@ def stop_configuration_synchronization(configuration_name: str) -> dict:
 	"""Stop this company's SAP background jobs and clear its mapping locks.
 
 	A job stopped by force never reaches its `finally` block, so its mapping lock stays in
-	Redis until the two-hour expiry and every later run of that mapping is skipped.
+	Redis until it expires (sap.locks.MAPPING_LOCK_TTL); clearing it lets a new run start now.
 	Jobs that also cover other companies are left running and reported.
 	"""
 	from frappe.utils.background_jobs import get_queues, get_redis_conn
@@ -658,9 +662,7 @@ def _job_configurations(job) -> set[str]:
 	return configurations
 
 
-def _mapping_lock_key(row_name: str) -> str:
-	# Sites in one bench share Redis and can hold identically named mapping rows.
-	return f"sap_master_sync:{frappe.local.site}:{row_name}"
+_mapping_lock_key = mapping_lock_key
 
 
 def _job_id(row_name: str) -> str:

@@ -27,6 +27,19 @@ from emkan_insights.sap.tasks import (
 
 
 class TestSAPTasks(FrappeTestCase):
+	def setUp(self):
+		super().setUp()
+		patcher = patch("emkan_insights.sap.tasks.MappingLock")
+		self.lock_class = patcher.start()
+		self.addCleanup(patcher.stop)
+		self.lock = self.lock_class.return_value
+		self.lock.acquire.return_value = True
+		# Staging checks read the database; tests that need them patch them again.
+		for name in ("_has_staged_mapping_errors", "_has_empty_staging"):
+			patcher = patch(f"emkan_insights.sap.tasks.{name}", return_value=False)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+
 	@patch("emkan_insights.patches.v0_0_1.create_sap_company_account_roots.execute")
 	@patch("emkan_insights.patches.v0_0_1.create_sap_root_cost_centers.execute")
 	@patch("emkan_insights.patches.v0_0_1.create_sap_default_cost_centers.execute")
@@ -73,11 +86,10 @@ class TestSAPTasks(FrappeTestCase):
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_explicit_date_window_is_passed_to_fetch(self, frappe_mock, get_mapped_data):
 		row = self._row()
-		mapping = SimpleNamespace(fetch_only=True)
+		mapping = self._mapping(fetch_only=True)
 		frappe_mock.get_doc.side_effect = lambda doctype, name: (
 			mapping if doctype == "SAP Doctype Mapping" else row
 		)
-		frappe_mock.cache.return_value.set.return_value = True
 
 		synchronize_sap_data(
 			row.name, fetch_only=True, from_date="2025-01-01", to_date="2026-10-31"
@@ -104,7 +116,6 @@ class TestSAPTasks(FrappeTestCase):
 		frappe_mock.get_doc.side_effect = lambda doctype, name: (
 			mapping if doctype == "SAP Doctype Mapping" else row
 		)
-		frappe_mock.cache.return_value.set.return_value = True
 
 		synchronize_sap_data(row.name, fetch_only=True)
 
@@ -138,11 +149,10 @@ class TestSAPTasks(FrappeTestCase):
 	):
 		row = self._row()
 		row.sap_mapping = "SAP GL Journal Detail"
-		mapping = SimpleNamespace(fetch_only=True)
+		mapping = self._mapping(fetch_only=True)
 		frappe_mock.get_doc.side_effect = lambda doctype, name: (
 			mapping if doctype == "SAP Doctype Mapping" else row
 		)
-		frappe_mock.cache.return_value.set.return_value = True
 
 		result = synchronize_sap_data(row.name)
 
@@ -156,11 +166,10 @@ class TestSAPTasks(FrappeTestCase):
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_explicit_fetch_only_does_not_sync_accounts(self, frappe_mock, _get_mapped_data, sync_mapping):
 		row = self._row()
-		mapping = SimpleNamespace(fetch_only=False)
+		mapping = self._mapping(fetch_only=False)
 		frappe_mock.get_doc.side_effect = lambda doctype, name: (
 			mapping if doctype == "SAP Doctype Mapping" else row
 		)
-		frappe_mock.cache.return_value.set.return_value = True
 
 		result = synchronize_sap_data(row.name, fetch_only=True)
 
@@ -175,15 +184,8 @@ class TestSAPTasks(FrappeTestCase):
 	@patch("emkan_insights.sap.tasks.get_mapped_data")
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_synchronization_fetches_and_syncs_in_one_job(self, frappe_mock, get_mapped_data, sync_mapping):
-		row = SimpleNamespace(
-			name="ROW-1",
-			parent="SAP - Company",
-			parenttype="External SAP Configuration",
-			parentfield="mappings",
-			sap_mapping="SAP Item",
-		)
+		row = self._row()
 		frappe_mock.get_doc.return_value = row
-		frappe_mock.cache.return_value.set.return_value = True
 		get_mapped_data.return_value = {"created": [], "updated": [], "failed": []}
 		sync_mapping.return_value = {"status": "complete", "inserted": 1}
 
@@ -196,7 +198,7 @@ class TestSAPTasks(FrappeTestCase):
 			configuration_name="SAP - Company",
 			row_name="ROW-1",
 		)
-		frappe_mock.cache.return_value.delete.assert_called_once_with("sap_master_sync:ROW-1")
+		self.lock.release.assert_called_once_with()
 		self.assertEqual(frappe_mock.log_error.call_count, 2)
 		log = frappe_mock.log_error.call_args.kwargs
 		self.assertEqual(log["title"], "SAP Fetch Completed: SAP Item")
@@ -217,7 +219,6 @@ class TestSAPTasks(FrappeTestCase):
 		frappe_mock.get_doc.side_effect = lambda doctype, name: (
 			mapping if doctype == "SAP Doctype Mapping" else row
 		)
-		frappe_mock.cache.return_value.set.return_value = True
 		get_mapped_data.return_value = {
 			"success": ["account:100"], "excluded": ["700"], "failed": [],
 		}
@@ -237,20 +238,19 @@ class TestSAPTasks(FrappeTestCase):
 			parentfield="mappings",
 			sap_mapping="SAP Item",
 		)
-		frappe_mock.cache.return_value.set.return_value = False
+		self.lock.acquire.return_value = False
 
 		result = fetch_sap_data("ROW-1")
 
 		self.assertTrue(result["skipped"])
 		self.assertEqual(frappe_mock.log_error.call_args.kwargs["title"], "SAP Fetch Skipped: SAP Item")
-		frappe_mock.cache.return_value.delete.assert_not_called()
+		self.lock.release.assert_not_called()
 
 	@patch("emkan_insights.sap.tasks._sync_mapping_and_reconcile")
 	@patch("emkan_insights.sap.tasks.get_mapped_data")
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_failed_fetch_stops_before_sync(self, frappe_mock, get_mapped_data, sync_mapping):
 		frappe_mock.get_doc.return_value = self._row()
-		frappe_mock.cache.return_value.set.return_value = True
 		frappe_mock.ValidationError = frappe.ValidationError
 		frappe_mock.get_traceback.return_value = "SAP fetch failed traceback"
 		get_mapped_data.return_value = {
@@ -267,7 +267,6 @@ class TestSAPTasks(FrappeTestCase):
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_sync_error_stops_job(self, frappe_mock, _get_mapped_data, sync_mapping):
 		frappe_mock.get_doc.return_value = self._row()
-		frappe_mock.cache.return_value.set.return_value = True
 		frappe_mock.get_traceback.return_value = "Sync failed traceback"
 
 		with self.assertRaisesRegex(RuntimeError, "Sync failed"):
@@ -275,14 +274,13 @@ class TestSAPTasks(FrappeTestCase):
 
 		sync_mapping.assert_called_once_with(frappe_mock.get_doc.return_value)
 		self.assertEqual(frappe_mock.log_error.call_args.kwargs["title"], "SAP Document Sync Failed: Item")
-		frappe_mock.cache.return_value.delete.assert_called_once_with("sap_master_sync:ROW-1")
+		self.lock.release.assert_called_once_with()
 
 	@patch("emkan_insights.sap.tasks._sync_mapping_and_reconcile", side_effect=RuntimeError("Sync failed"))
 	@patch("emkan_insights.sap.tasks.get_mapped_data", return_value={"created": ["ITEM-1"], "failed": []})
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_configuration_mode_reports_sync_failure_after_fetch(self, frappe_mock, _get_mapped_data, _sync):
 		frappe_mock.get_doc.return_value = self._row()
-		frappe_mock.cache.return_value.set.return_value = True
 		frappe_mock.get_traceback.return_value = "Sync failed traceback"
 
 		result = synchronize_sap_data("ROW-1", continue_on_sync_error=True)
@@ -305,7 +303,7 @@ class TestSAPTasks(FrappeTestCase):
 		self.assertNotIn("defer_insert", log)
 		frappe_mock.db.commit.assert_called()
 		frappe_mock.get_traceback.assert_called_once_with(with_context=False)
-		frappe_mock.cache.return_value.delete.assert_called_once()
+		self.lock.release.assert_called_once_with()
 
 	@patch("emkan_insights.sap.tasks.get_mapped_data", return_value={"skipped": True, "reason": "Mapping disabled"})
 	@patch("emkan_insights.sap.tasks.frappe")
@@ -365,9 +363,10 @@ class TestSAPTasks(FrappeTestCase):
 
 		synchronize.assert_called_once_with("SAP - Company")
 
+	@patch("emkan_insights.sap.tasks._ordered_mapping_rows", side_effect=lambda rows: rows)
 	@patch("emkan_insights.sap.tasks.synchronize_sap_data")
 	@patch("emkan_insights.sap.tasks.frappe")
-	def test_configuration_job_runs_enabled_mappings_sequentially(self, frappe_mock, synchronize):
+	def test_configuration_job_runs_enabled_mappings_sequentially(self, frappe_mock, synchronize, _ordered):
 		second_row = SimpleNamespace(name="ROW-2", sap_mapping="SAP Account")
 		frappe_mock.get_all.side_effect = [[self._row(), second_row], ["SAP Item", "SAP Account"]]
 		synchronize.side_effect = [
@@ -407,9 +406,10 @@ class TestSAPTasks(FrappeTestCase):
 		self.assertEqual(result["status"], "complete")
 		synchronize.assert_called_once_with("ROW-1", continue_on_sync_error=True, fetch_only=True)
 
+	@patch("emkan_insights.sap.tasks._ordered_mapping_rows", side_effect=lambda rows: rows)
 	@patch("emkan_insights.sap.tasks.synchronize_sap_data")
 	@patch("emkan_insights.sap.tasks.frappe")
-	def test_configuration_job_stops_after_one_mapping_fails(self, frappe_mock, synchronize):
+	def test_configuration_job_stops_after_one_mapping_fails(self, frappe_mock, synchronize, _ordered):
 		second_row = SimpleNamespace(name="ROW-2", sap_mapping="SAP Account")
 		frappe_mock.get_all.side_effect = [[self._row(), second_row], ["SAP Item", "SAP Account"]]
 		synchronize.side_effect = RuntimeError("SAP unavailable")
@@ -553,8 +553,7 @@ class TestSAPTasks(FrappeTestCase):
 		sync_mapping,
 		reconcile_deletions,
 	):
-		frappe_mock.get_doc.side_effect = [self._row(), SimpleNamespace(full_snapshot_sync=1)]
-		frappe_mock.cache.return_value.set.return_value = True
+		frappe_mock.get_doc.side_effect = [self._row(), self._mapping(full_snapshot_sync=1)]
 		sync_mapping.return_value = {"status": "complete", "inserted": 2, "updated": 1}
 		reconcile_deletions.return_value = {"status": "complete", "deleted": 1}
 
@@ -568,7 +567,7 @@ class TestSAPTasks(FrappeTestCase):
 		self.assertIn("Inserted: 2", log["message"])
 		self.assertIn("Deletion Reconciliation: complete", log["message"])
 		self.assertEqual(log["reference_name"], "SAP - Company")
-		frappe_mock.cache.return_value.delete.assert_called_once_with("sap_master_sync:ROW-1")
+		self.lock.release.assert_called_once_with()
 
 	@patch("emkan_insights.sap.deletion.reconcile_mapping_deletions")
 	@patch("emkan_insights.sap.tasks.sync_mapping")
@@ -576,8 +575,7 @@ class TestSAPTasks(FrappeTestCase):
 	def test_incremental_sync_skips_full_deletion_fetch(
 		self, frappe_mock, sync_mapping, reconcile_deletions
 	):
-		frappe_mock.get_doc.side_effect = [self._row(), SimpleNamespace(full_snapshot_sync=0)]
-		frappe_mock.cache.return_value.set.return_value = True
+		frappe_mock.get_doc.side_effect = [self._row(), self._mapping(full_snapshot_sync=0)]
 		sync_mapping.return_value = {"status": "complete"}
 
 		result = sync_sap_data("ROW-1")
@@ -592,9 +590,8 @@ class TestSAPTasks(FrappeTestCase):
 		self, frappe_mock, sync_mapping, reconcile_deletions
 	):
 		frappe_mock.get_doc.side_effect = [
-			self._row(), SimpleNamespace(full_snapshot_sync=1, fetch_limit=10),
+			self._row(), self._mapping(full_snapshot_sync=1, fetch_limit=10),
 		]
-		frappe_mock.cache.return_value.set.return_value = True
 		sync_mapping.return_value = {"status": "complete"}
 
 		result = sync_sap_data("ROW-1")
@@ -602,12 +599,44 @@ class TestSAPTasks(FrappeTestCase):
 		self.assertNotIn("deletion_reconciliation", result)
 		reconcile_deletions.assert_not_called()
 
+	@patch("emkan_insights.sap.stock_valuation.enqueue_company")
+	@patch("emkan_insights.sap.tasks.remove_non_stock_ledger_rows", return_value=0)
+	@patch("emkan_insights.sap.deletion.reconcile_mapping_deletions")
+	@patch("emkan_insights.sap.tasks.sync_mapping")
+	@patch("emkan_insights.sap.tasks.frappe")
+	def test_stock_valuation_is_queued_after_deletions(
+		self, frappe_mock, sync_mapping, reconcile_deletions, _remove, enqueue_company
+	):
+		order = []
+		frappe_mock.get_doc.side_effect = [
+			self._row(), self._mapping(name="SAP Stock Ledger", erp_doctype="Stock Ledger Entry", full_snapshot_sync=1),
+		]
+		frappe_mock.db.get_value.return_value = "Company"
+		frappe_mock.flags.get.return_value = None
+		sync_mapping.return_value = {"status": "complete"}
+		reconcile_deletions.side_effect = lambda *a, **k: order.append("deletions") or {"status": "complete"}
+		enqueue_company.side_effect = lambda company: order.append(f"valuation:{company}")
+
+		sync_sap_data("ROW-1")
+
+		self.assertEqual(order, ["deletions", "valuation:Company"])
+
 	@staticmethod
 	def _row():
 		return SimpleNamespace(
 			name="ROW-1", parent="SAP - Company", parenttype="External SAP Configuration",
 			parentfield="mappings", sap_mapping="SAP Item", ref_doctype="Item", exported_doctype="External Item",
+			# Mapping fields, for tests where get_doc returns this row for the mapping too.
+			full_snapshot_sync=0, fetch_only=False, fetch_limit=0, cursor_field=None,
+			sap_id_prefix="", erp_doctype="Item",
 		)
+
+	@staticmethod
+	def _mapping(**values):
+		return SimpleNamespace(**{
+			"name": "SAP Item", "erp_doctype": "Item", "full_snapshot_sync": 0, "fetch_only": False,
+			"fetch_limit": 0, "cursor_field": None, "sap_id_prefix": "", **values,
+		})
 
 
 class TestStopConfigurationSynchronization(FrappeTestCase):

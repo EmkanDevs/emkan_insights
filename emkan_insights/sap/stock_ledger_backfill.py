@@ -5,10 +5,12 @@ Purchase Receipts had no Stock Ledger Entry. This job fetches every enabled
 Stock Ledger Entry mapping for every SAP configuration in date windows, so one
 fetch never holds a whole company in memory.
 
-Progress is kept in Redis, so a job that dies resumes where it stopped. The
-scheduler calls ``ensure_running`` every 10 minutes: when work is left and the
-runner has stopped beating, it clears the dead runner's mapping locks and queues
-a new job.
+Progress is kept in Redis (kept by ``bench clear-cache``, see hooks
+``persistent_cache_keys``), so a job that dies resumes where it stopped. The scheduler
+calls ``ensure_running`` every 10 minutes: when work is left and no backfill job is
+queued or running, it queues one. There is only ever one job (fixed job id), and it
+never touches mapping locks: a mapping held by another run is retried on a later pass,
+and a dead job's lock expires by itself (see sap.locks).
 """
 
 from __future__ import annotations
@@ -20,13 +22,15 @@ from datetime import date, timedelta
 import frappe
 from frappe.utils import now_datetime
 
-from emkan_insights.sap.tasks import _mapping_lock_key, synchronize_sap_data
+from emkan_insights.sap.tasks import synchronize_sap_data
 
 JOB_TIMEOUT = 24 * 60 * 60
-HEARTBEAT_STALE_SECONDS = 10 * 60
 MAX_ATTEMPTS = 3
 START_YEAR = 2023
-END_DATE = date(2026, 12, 31)
+# Documents dated after the current year (SAP allows future posting dates) fall in a
+# final open-ended window.
+OPEN_END = "2099-12-31"
+JOB_ID = "sap_stock_ledger_backfill"
 # Configurations whose SAP login cannot be used on this site.
 SKIP_CONFIGURATIONS: set[str] = set()
 
@@ -35,15 +39,24 @@ def _key(name: str) -> str:
 	return f"stock_ledger_backfill:{frappe.local.site}:{name}"
 
 
-def windows() -> list[tuple[str, str]]:
+def windows(today: date | None = None) -> list[tuple[str, str]]:
+	"""Quarters from START_YEAR to the current quarter, plus open windows on both ends."""
+	today = today or date.today()
 	result = []
-	for year in range(START_YEAR, END_DATE.year + 1):
+	for year in range(START_YEAR, today.year + 1):
 		for quarter in range(4):
 			start = date(year, quarter * 3 + 1, 1)
+			if start > today:
+				break
 			end = (date(year + (quarter == 3), (quarter * 3 + 4 - 1) % 12 + 1, 1)) - timedelta(days=1)
-			result.append((start.isoformat(), min(end, END_DATE).isoformat()))
-	# Earlier-than-start documents, if any.
-	return [("2000-01-01", f"{START_YEAR - 1}-12-31"), *result]
+			result.append((start.isoformat(), end.isoformat()))
+	last_end = date.fromisoformat(result[-1][1])
+	# Earlier-than-start documents, if any, and everything after the current quarter.
+	return [
+		("2000-01-01", f"{START_YEAR - 1}-12-31"),
+		*result,
+		((last_end + timedelta(days=1)).isoformat(), OPEN_END),
+	]
 
 
 def _rows() -> list[dict]:
@@ -91,22 +104,9 @@ def _beat() -> None:
 	frappe.cache().set_value(_key("heartbeat"), time.time())
 
 
-def _heartbeat_stale() -> bool:
-	beat = frappe.cache().get_value(_key("heartbeat"))
-	return not beat or time.time() - float(beat) > HEARTBEAT_STALE_SECONDS
-
-
-def _clear_dead_locks() -> None:
-	cache = frappe.cache()
-	for row in _rows():
-		# The fetch lock is a raw Redis key, so it is not touched by make_key.
-		cache.delete(_mapping_lock_key(row.name))
-
-
 def run() -> dict:
 	"""Process every window not yet done. Safe to run again after a crash."""
 	cache = frappe.cache()
-	_clear_dead_locks()
 	for row_name, config, mapping, start, end in _tasks():
 		task_id = f"{row_name}|{start}|{end}"
 		if cache.hget(_key("done"), task_id):
@@ -142,19 +142,26 @@ def start(reset: bool = False) -> bool:
 		"emkan_insights.sap.stock_ledger_backfill.run",
 		queue="long",
 		timeout=JOB_TIMEOUT,
-		job_id=f"stock_ledger_backfill:{frappe.local.site}:{int(time.time())}",
+		job_id=JOB_ID,
+		deduplicate=True,
 	)
 	return bool(job)
 
 
 def ensure_running() -> dict:
-	"""Scheduler hook: restart the job if work is left and the runner has died."""
+	"""Scheduler hook: queue the job if work is left and no backfill job is queued or running.
+
+	The job's own RQ status decides, not the heartbeat: one window can take longer than
+	any heartbeat interval, and a second runner would process the same windows.
+	"""
+	from frappe.utils.background_jobs import is_job_enqueued
+
 	if not frappe.cache().get_value(_key("enabled")):
 		return {"action": "disabled"}
 	state = status()
 	if not state["remaining"]:
 		return {"action": "complete", **state}
-	if not _heartbeat_stale():
+	if is_job_enqueued(JOB_ID):
 		return {"action": "running", **state}
 	start()
 	return {"action": "restarted", **state}

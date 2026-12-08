@@ -5,6 +5,7 @@ from typing import Any
 
 import frappe
 
+from emkan_insights.sap.services.client import SAPLoginError
 from emkan_insights.sap.services.staging import SYNC_MAPPING_ERRORS_KEY
 from emkan_insights.sap.services.transforms import (
 	apply_transform,
@@ -81,6 +82,9 @@ class Mapper:
 				result[target_field] = self._map_field(
 					source, target_field, rule, parent_source=parent_source, mapped_fields=result
 				)
+			except SAPLoginError:
+				# SAP refused the login: every later record would fail the same way.
+				raise
 			except frappe.ValidationError as error:
 				self.mapping_errors.append({"field": target_field, "message": str(error)})
 				result[target_field] = [] if self._is_child_rule(rule) else None

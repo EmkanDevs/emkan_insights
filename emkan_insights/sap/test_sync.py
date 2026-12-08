@@ -514,10 +514,15 @@ class TestSAPCursorFetch(FrappeTestCase):
 		from emkan_insights.sap.services.fetch import _query_params
 		params = _query_params(self._mapping(sap_filter="OriginalJournal eq 'ttJournalEntry'"), None, None, 1200)
 		self.assertEqual(params["$filter"], "(OriginalJournal eq 'ttJournalEntry') and (JdtNum gt 1200)")
+		self.assertEqual(params["$orderby"], "JdtNum")
 
 	def test_no_cursor_fetches_everything(self):
 		from emkan_insights.sap.services.fetch import _query_params
-		self.assertIsNone(_query_params(self._mapping(), "2000-01-01", "2026-11-12", None))
+		self.assertEqual(_query_params(self._mapping(), "2000-01-01", "2026-11-12", None), {"$orderby": "JdtNum"})
+
+	def test_full_snapshot_is_not_ordered_by_cursor(self):
+		from emkan_insights.sap.services.fetch import _query_params
+		self.assertIsNone(_query_params(self._mapping(full_snapshot_sync=1), None, None, None))
 
 	def test_cursor_field_must_be_an_identifier(self):
 		import frappe

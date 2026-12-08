@@ -69,10 +69,16 @@ class TestCancellationAndCreditNotes(FrappeTestCase):
 
 
 class TestJournalPartyLines(FrappeTestCase):
-	def _amount(self, account_type, kind="company", **line):
+	def _amount(self, account_type, kind="company", account_currency="USD", **line):
 		rule = {"transform_config": {"currency_kind": kind}}
-		with patch("emkan_insights.sap.services.transforms.frappe.db.get_value", return_value=account_type):
-			return journal_ledger_amount(rule, {"source": {"AccountCode": "2131101", **line}, "company": "C"})
+		values = {"account_type": account_type, "account_currency": account_currency}
+		with patch(
+			"emkan_insights.sap.services.transforms.frappe.db.get_value",
+			side_effect=lambda doctype, filters, fieldname, **kwargs: values[fieldname],
+		):
+			return journal_ledger_amount(
+				rule, {"source": {"AccountCode": "2131101", **line}, "company": "C", "currency": "SAR"}
+			)
 
 	def test_payable_grows_with_credit_and_receivable_with_debit(self):
 		self.assertEqual(self._amount("Payable", Credit=40, Debit=10), 30)
@@ -84,6 +90,12 @@ class TestJournalPartyLines(FrappeTestCase):
 		self.assertEqual(self._amount("Payable", "account", **line), 100)
 		self.assertEqual(self._amount("Payable", "company", **line), 375)
 		self.assertEqual(self._amount("Payable", "account", Credit=375, Debit=0), 375)
+
+	def test_foreign_line_on_company_currency_account_stays_in_company_currency(self):
+		line = {"Credit": 375, "Debit": 0, "FCCredit": 100, "FCDebit": 0, "FCCurrency": "USD"}
+		self.assertEqual(self._amount("Payable", "account", account_currency="SAR", **line), 375)
+		# SAP "all currencies" (##) accounts have no currency in ERPNext: company currency.
+		self.assertEqual(self._amount("Payable", "account", account_currency=None, **line), 375)
 
 	def test_line_on_a_non_ledger_account_is_rejected(self):
 		with self.assertRaises(frappe.ValidationError):
@@ -193,3 +205,22 @@ class TestJournalAllocationReferences(FrappeTestCase):
 		self.assertEqual(self._reference("it_Receipt", 29732, resolver), "External Journal Entry|29732")
 		self.assertEqual(self._reference("it_PaymentAdvice", 47508, resolver), "External Journal Entry|47508")
 		resolver.vendor_payment_from_advice.assert_not_called()
+
+
+class TestInvoiceAccountCurrency(FrappeTestCase):
+	RULE = {"transform_config": {"source_kind": "invoice", "currency_kind": "account"}}
+
+	def _amount(self, account_currency):
+		source = invoice(DocCurrency="USD", DocTotal=3750, DocTotalFc=1000, ControlAccount="2131101")
+		with patch(
+			"emkan_insights.sap.services.transforms.frappe.db.get_value", return_value=account_currency,
+		):
+			return payment_ledger_amount(self.RULE, {"source": source, "currency": "SAR", "company": "C"})
+
+	def test_usd_invoice_on_usd_account_uses_sap_foreign_total(self):
+		# SAP's field is DocTotalFc; reading DocTotalFC gave 0 without an error.
+		self.assertEqual(self._amount("USD"), 1000)
+
+	def test_usd_invoice_on_sar_or_all_currency_account_stays_in_sar(self):
+		self.assertEqual(self._amount("SAR"), 3750)
+		self.assertEqual(self._amount(None), 3750)

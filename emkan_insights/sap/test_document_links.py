@@ -9,6 +9,7 @@ from frappe.tests.utils import FrappeTestCase
 from emkan_insights.sap.document_links import LINK_MAPPINGS, update_purchase_status
 from emkan_insights.sap.services import transforms
 from emkan_insights.sap.services.references import SAPReferenceResolver
+from emkan_insights.sap.services.references import SAPReferenceError
 
 ORDERS = {7: [{"LineNum": 0, "ItemCode": "A"}, {"LineNum": 2, "ItemCode": "B"}]}
 RECEIPTS = {5: [{"LineNum": 0, "ItemCode": "B", "BaseType": 22, "BaseEntry": 7, "BaseLine": 2}]}
@@ -80,7 +81,7 @@ class TestDocumentLinks(FrappeTestCase):
 	def test_transform_leaves_link_empty_instead_of_failing(self):
 		self.assertIsNone(self._link("document", exists=False))
 		self.assertIsNone(self._link("document", found=None))
-		self.assertIsNone(self._link("document", error=frappe.ValidationError("gone")))
+		self.assertIsNone(self._link("document", error=SAPReferenceError("gone")))
 		self.assertIsNone(self._link("row", item=frappe._dict(name="row-2", item_code="EX-OTHER")))
 
 	def test_catalog_has_the_link_rules(self):

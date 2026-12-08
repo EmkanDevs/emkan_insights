@@ -63,6 +63,24 @@ def enqueue_company(company: str) -> None:
 
 
 def value_company(company: str, per_warehouse: bool | None = None) -> dict:
+	"""Replay and write the company's stock values, one run per company at a time.
+
+	The queued job, the sync pipeline and a full load can all value a company. Two runs at
+	once would read the ledger at different points and the later write could keep stale
+	values, so a run waits for the one in progress and then reads the ledger itself.
+	"""
+	from emkan_insights.sap.locks import RedisLock
+
+	lock = RedisLock(f"sap_stock_valuation_lock:{frappe.local.site}:{company}")
+	if not lock.acquire_waiting(JOB_TIMEOUT):
+		raise frappe.ValidationError(f"Stock valuation for {company} is still running.")
+	try:
+		return _value_company(company, per_warehouse)
+	finally:
+		lock.release()
+
+
+def _value_company(company: str, per_warehouse: bool | None) -> dict:
 	if per_warehouse is None:
 		per_warehouse = cost_per_warehouse(company)
 	rows = _load_rows(company)

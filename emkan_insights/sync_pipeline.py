@@ -6,8 +6,14 @@
    order, then value the company's stock.
 
 Each step is its own RQ job on the long queue. When a step ends, passed or failed, it
-queues the next one, so nothing runs in parallel and a failure never stops the chain.
-A failed step is retried before the chain moves on. Only one chain runs per site.
+queues the next one, so nothing runs in parallel and a failed step does not stop the chain.
+A step that raises is retried before the chain moves on. A step that finishes with
+mapping errors is not retried: its failed mappings are in the Error Log, and rerunning a
+whole company would only repeat them. Only one chain runs per site.
+
+A step killed by its RQ timeout or a worker restart never queues the next one; the next
+daily start sees no live job and begins a fresh chain. The chain's state is kept by
+`bench clear-cache` (hooks ``persistent_cache_keys``).
 
 Start:  bench --site <site> execute emkan_insights.sync_pipeline.enqueue_sync_pipeline
 Status: bench --site <site> execute emkan_insights.sync_pipeline.status
@@ -94,6 +100,7 @@ def status() -> dict:
 def run_step(run_id: str, index: int) -> dict | None:
 	state = _load()
 	if not state or state.get("run_id") != run_id or state.get("status") != "running":
+		_log("Sync Pipeline Step Not Run", f"Run {run_id} step {index + 1}: {_describe(state)}.")
 		return None
 
 	step = state["steps"][index]
@@ -109,8 +116,8 @@ def run_step(run_id: str, index: int) -> dict | None:
 			result = _run_erpnext(step["name"]) if step["kind"] == "erpnext" else _run_sap(step["name"])
 			frappe.db.commit()
 			error = None
-			if result.get("status") == "complete":
-				break
+			# complete_with_errors is a finished run with failures already logged per mapping.
+			break
 		except Exception:
 			frappe.db.rollback()
 			error = tb.format_exc()
@@ -118,7 +125,12 @@ def run_step(run_id: str, index: int) -> dict | None:
 		if attempt <= STEP_RETRIES:
 			time.sleep(RETRY_WAIT_SECONDS)
 
-	state = _load() or state  # a stop request may have arrived meanwhile
+	# A stop request may have arrived meanwhile; never write over another run's state.
+	latest = _load()
+	if latest and latest.get("run_id") != run_id:
+		_log("Sync Pipeline Step Orphaned", f"Run {run_id} step {index + 1} ended; {_describe(latest)}.")
+		return None
+	state = latest or state
 	step = state["steps"][index]
 	step["ended_at"] = str(now_datetime())
 	if error:
@@ -284,6 +296,12 @@ def _chain_alive(state: dict) -> bool:
 			job = get_job(_job_id(state, index))
 			return bool(job and job.get_status() in ("queued", "started", "deferred", "scheduled"))
 	return False
+
+
+def _describe(state: dict | None) -> str:
+	if not state:
+		return "no pipeline state (cleared or evicted)"
+	return f"current run {state.get('run_id')} is {state.get('status')}"
 
 
 def _short(result: dict | None) -> dict:

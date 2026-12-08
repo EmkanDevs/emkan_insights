@@ -564,3 +564,60 @@ class TestExternalDataBulkInsert(FrappeTestCase):
 		self.assertEqual(inserted, 1)
 		self.assertEqual(inserted_batches[1], [{"Designation Skill": [{"name": "c2"}]}])
 		self.assertIn("AC Technician", log_error.call_args.kwargs["message"])
+
+
+class TestChildRowReferences(FrappeTestCase):
+	def _context(self, target, abbr_doctypes, **values):
+		return BulkInsertContext(
+			configuration="Remote Site", source_doctype=f"External {target}", target_doctype=target,
+			company_abbr="CPC", abbr_doctypes=frozenset(abbr_doctypes), requested_by="Administrator", **values,
+		)
+
+	def test_copied_receipt_points_at_the_prefixed_order_row(self):
+		# The source site's PO row e2snlqf2v6 is stored here as CPC-e2snlqf2v6.
+		context = self._context("Purchase Receipt", {"Purchase Receipt", "Purchase Order"})
+		tree = _prepare_document_tree(context, {
+			"name": "MAT-PRE-1", "docstatus": 1,
+			"items": [{"name": "r1", "purchase_order": "PO-1", "purchase_order_item": "e2snlqf2v6"}],
+		})
+		row = tree["Purchase Receipt Item"][0]
+		self.assertEqual(row["name"], "CPC-r1")
+		self.assertEqual(row["purchase_order_item"], "CPC-e2snlqf2v6")
+		self.assertEqual(row["purchase_order"], "CPC-PO-1")
+
+	def test_reference_to_an_unprefixed_doctype_is_left_alone(self):
+		context = self._context("Purchase Receipt", {"Purchase Receipt"})
+		tree = _prepare_document_tree(context, {
+			"name": "MAT-PRE-1", "items": [{"name": "r1", "purchase_order_item": "e2snlqf2v6"}],
+		})
+		self.assertEqual(tree["Purchase Receipt Item"][0]["purchase_order_item"], "e2snlqf2v6")
+
+	def test_sap_sync_keeps_the_local_row_names_it_wrote(self):
+		context = self._context(
+			"Delivery Note", {"Delivery Note", "Sales Order"}, prefix_child_references=False,
+		)
+		tree = _prepare_document_tree(context, {"name": "DN-1", "items": [{"so_detail": "S-abc123"}]})
+		self.assertEqual(tree["Delivery Note Item"][0]["so_detail"], "S-abc123")
+
+	def test_rows_without_a_source_name_keep_their_name_across_syncs(self):
+		context = self._context("Sales Order", {"Sales Order"}, prefix_child_references=False)
+		raw = {"name": "SO-1", "items": [{"item_code": "A", "idx": 1}, {"item_code": "B", "idx": 2}]}
+		first, second = _prepare_document_tree(context, raw), _prepare_document_tree(context, raw)
+		names = [row["name"] for row in first["Sales Order Item"]]
+		self.assertEqual(names, [row["name"] for row in second["Sales Order Item"]])
+		self.assertEqual(len(set(names)), 2)
+
+	def test_update_clears_only_the_tables_the_source_carried(self):
+		from emkan_insights.emkan_insights.external_data_bulk_insert import CHILD_TABLES_KEY, _clear_child_rows
+
+		context = self._context("Item", set())
+		tree = _prepare_document_tree(context, {"name": "ITEM-1", "barcodes": [{"barcode": "123"}]})
+		self.assertEqual(tree["Item"][0][CHILD_TABLES_KEY], ["barcodes"])
+
+		with patch("emkan_insights.emkan_insights.external_data_bulk_insert.frappe.db.delete") as delete:
+			_clear_child_rows("Item", ["ITEM-1"], {"ITEM-1": tree["Item"][0][CHILD_TABLES_KEY]})
+		self.assertEqual([call.args[0] for call in delete.call_args_list], ["Item Barcode"])
+
+		with patch("emkan_insights.emkan_insights.external_data_bulk_insert.frappe.db.delete") as delete:
+			_clear_child_rows("Item", ["ITEM-1"])  # no record of the tables: every table, as before
+		self.assertIn("Item Default", [call.args[0] for call in delete.call_args_list])

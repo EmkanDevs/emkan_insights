@@ -292,6 +292,8 @@ def get_sync_context(row_name: str) -> SAPSyncContext:
 		company_abbr=company_abbr,
 		abbr_doctypes=abbr_doctypes,
 		requested_by=frappe.session.user,
+		# The SAP transforms write the local row names into so_detail, po_detail and the like.
+		prefix_child_references=False,
 		field_rules={
 			**{
 				fieldname: {"default": rule["default"]}
@@ -302,10 +304,13 @@ def get_sync_context(row_name: str) -> SAPSyncContext:
 		},
 	)
 	sap_id_prefix = getattr(mapping, "sap_id_prefix", None) or ""
+	# Rows staged by every sibling mapping, enabled or not: a disabled mapping's rows stay
+	# in the shared staging table, and treating them as this mapping's would sync them here
+	# and have deletion remove them as missing from this mapping's snapshot.
 	excluded_prefixes = tuple(
 		row.sap_id_prefix for row in frappe.get_all(
 			"SAP Doctype Mapping",
-			filters={"external_doctype": mapping.external_doctype, "enabled": 1},
+			filters={"external_doctype": mapping.external_doctype},
 			fields=["name", "sap_id_prefix"],
 		)
 		if row.name != mapping.name and row.sap_id_prefix and not sap_id_prefix

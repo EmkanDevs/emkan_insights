@@ -193,6 +193,10 @@ def _query_params(
 		filters.append(f"({date_params['$filter']})")
 
 	params = {"$filter": " and ".join(filters)} if filters else {}
+	if cursor_field and not getattr(mapping_doc, "full_snapshot_sync", False):
+		# The cursor moves to the highest key seen; pages (and a $top limit) must come in
+		# key order or a batch can skip lower keys it never fetched.
+		params["$orderby"] = cursor_field
 	if select := _select_fields(mapping_doc):
 		params["$select"] = select
 	return params or None

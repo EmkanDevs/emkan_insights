@@ -13,6 +13,10 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 
+class SAPLoginError(frappe.ValidationError):
+	"""SAP refused the login. Aborts a fetch: it is not a problem with one record."""
+
+
 class SAPB1Client:
 	REAUTHENTICATE_STATUSES = {401, 403, 440}
 	# Page size adapts to how long SAP takes: wide documents (about 20 KB each) make a
@@ -95,7 +99,7 @@ class SAPB1Client:
 				message = message.replace(password, "[redacted]")
 			message = escape_html(message)
 			code = escape_html(str(error.get("code", "unknown")))
-			raise frappe.ValidationError(
+			raise SAPLoginError(
 				f"SAP Service Layer login failed (HTTP {response.status_code}, SAP code {code}): {message}"
 			) from exc
 		payload = response.json()

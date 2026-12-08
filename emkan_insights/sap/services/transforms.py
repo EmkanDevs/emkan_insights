@@ -7,6 +7,7 @@ from typing import Any
 import frappe
 
 from emkan_insights.emkan_insights.external_data_bulk_insert import add_prefix
+from emkan_insights.sap.services.references import SAPReferenceError
 
 
 def apply_transform(value: Any, rule: dict[str, Any], context: dict[str, Any] | None = None) -> Any:
@@ -192,7 +193,10 @@ def journal_ledger_amount(rule: dict[str, Any], context: dict[str, Any]) -> floa
 	if account not in {"Payable", "Receivable"}:
 		raise frappe.ValidationError(f"Journal account {source.get('AccountCode')} is not Payable or Receivable.")
 	debit_field, credit_field = ("Debit", "Credit")
-	if currency_kind == "account" and source.get("FCCurrency"):
+	if (
+		currency_kind == "account" and source.get("FCCurrency")
+		and _account_currency(source.get("AccountCode"), context) == source.get("FCCurrency")
+	):
 		debit_field, credit_field = ("FCDebit", "FCCredit")
 	debit = _decimal_value(source.get(debit_field), "journal debit")
 	credit = _decimal_value(source.get(credit_field), "journal credit")
@@ -525,7 +529,9 @@ def sap_base_document_link(rule: dict[str, Any], context: dict[str, Any]) -> str
 		raise frappe.ValidationError("SAP base document links need a source connection and company.")
 	try:
 		found = resolver.base_line(source, int(config["base_type"]), tuple(int(t) for t in config.get("through") or ()))
-	except frappe.ValidationError:
+	except SAPReferenceError:
+		# Only a base document that does not resolve leaves the line unlinked. A refused
+		# login or an HTTP error must fail, not stage clean rows without their links.
 		return None
 	if not found:
 		return None
@@ -638,7 +644,7 @@ def payment_ledger_amount(rule: dict[str, Any], context: dict[str, Any]) -> floa
 def _invoice_ledger_amount(
 	source: dict[str, Any], currency_kind: str, context: dict[str, Any]
 ) -> Decimal:
-	fieldname = _currency_field(source, currency_kind, context, "DocTotal", "DocTotalFC")
+	fieldname = _currency_field(source, currency_kind, context, "DocTotal", "DocTotalFc")
 	return _decimal_value(source.get(fieldname), "invoice total")
 
 
@@ -813,9 +819,26 @@ def _currency_field(
 	source: dict[str, Any], currency_kind: str, context: dict[str, Any],
 	local_field: str, foreign_field: str,
 ) -> str:
+	"""SAP amount field for the company or the account currency of a partner document.
+
+	The account currency is the control account's, not the document's: a USD invoice posted
+	to a SAR (or SAP "all currencies") control account is carried in SAR on that account.
+	"""
 	if currency_kind == "company" or source.get("DocCurrency") == context.get("currency"):
 		return local_field
+	account = source.get("ControlAccount")
+	if account and _account_currency(account, context) != source.get("DocCurrency"):
+		return local_field
 	return foreign_field
+
+
+def _account_currency(account_number: Any, context: dict[str, Any]) -> str | None:
+	"""Currency of the company's Account with this SAP number; blank (##) means company currency."""
+	currency = _memo_get_value(
+		context, "Account", {"account_number": str(account_number), "company": context.get("company")},
+		"account_currency",
+	)
+	return currency or context.get("currency")
 
 
 def _parent_payment_source(source: dict[str, Any]) -> dict[str, Any]:
@@ -839,11 +862,15 @@ def sap_opportunity_party(value: Any, context: dict[str, Any]) -> str:
 	party_type = {"cLid": "Lead", "cCustomer": "Customer"}.get(card_type)
 	if not party_type:
 		raise frappe.ValidationError(f"SAP Opportunity partner type {card_type} is unsupported.")
-	if not frappe.db.exists(party_type, value):
-		company = context.get("company")
-		abbr = frappe.db.get_value("Company", company, "abbr") if company else None
-		if not abbr or not frappe.db.exists(party_type, f"{abbr}-{value}"):
-			raise frappe.ValidationError(f"ERPNext {party_type} {value} was not found.")
+	# Sync prefixes party_name (a Dynamic Link) when the party DocType is prefixed for this
+	# company, so check that name: an unprefixed record of the same code belongs to another
+	# company (or predates the prefix) and is not the one the Opportunity will link to.
+	name = (
+		add_prefix(value, context.get("company_abbr"))
+		if party_type in context.get("prefixed_doctypes", ()) else str(value)
+	)
+	if not frappe.db.exists(party_type, name):
+		raise frappe.ValidationError(f"ERPNext {party_type} {name} was not found.")
 	return party_type if context.get("target_field") == "opportunity_from" else str(value)
 
 

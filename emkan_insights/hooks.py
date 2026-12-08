@@ -104,6 +104,13 @@ doctype_js = {"Company" : "public/js/company.js"}
 # after_install = "emkan_insights.install.after_install"
 after_migrate = "emkan_insights.sap.catalog.ensure_catalog_mappings"
 
+# Progress of long background runs. frappe.clear_cache() (bench clear-cache, migrate)
+# deletes every other site cache key, which would stop these runs silently.
+persistent_cache_keys = [
+	"sync_pipeline:*",
+	"stock_ledger_backfill:*",
+]
+
 # Uninstallation
 # ------------
 

@@ -41,7 +41,7 @@ class TestCancellationDifferences(FrappeTestCase):
 	def test_unbalanced_pair_is_logged_and_skipped(self):
 		rows = [_row("A", 100), _row("B", -90)]
 		with patch.object(module.frappe.db, "sql", return_value=rows), patch.object(module.frappe, "log_error") as log:
-			self.assertEqual(module.pair_leftover("C", "Purchase Receipt", ["1", "2"], DIMENSIONS), [])
+			self.assertIsNone(module.pair_leftover("C", "Purchase Receipt", ["1", "2"], DIMENSIONS))
 		log.assert_called_once()
 
 	def _run(self, cancellations, docs, leftover, existing=()):
@@ -81,12 +81,47 @@ class TestCancellationDifferences(FrappeTestCase):
 		self.assertEqual(client.fetch_all.call_args.kwargs["params"]["$filter"], "CancelStatus eq 'csCancellation'")
 		self.assertEqual(result["created"], 1)
 
-	def test_pair_not_cancelled_in_erpnext_is_skipped(self):
+	def test_pair_missing_in_erpnext_keeps_its_entry(self):
 		cancellations = [{"DocEntry": 436, "DocumentLines": [{"BaseEntry": 424}]}]
 		docs = [SimpleNamespace(name="PVCC-436", docstatus=2, posting_date="2024-11-21")]
-		result, created, *_ = self._run(cancellations, docs, [_row("A", 1), _row("B", -1)])
+		result, created, removed, *_ = self._run(
+			cancellations, docs, [_row("A", 1), _row("B", -1)], existing=["PVCC-cancel-diff:grpo:436"],
+		)
+		self.assertEqual((created, removed), ([], []))
+		self.assertEqual(result["skipped: pair not in ERPNext"], 1)
+		self.assertEqual(result["kept: pair not computable"], 1)
+
+	def test_pair_not_cancelled_in_erpnext_drops_its_entry(self):
+		cancellations = [{"DocEntry": 436, "DocumentLines": [{"BaseEntry": 424}]}]
+		docs = [
+			SimpleNamespace(name="PVCC-424", docstatus=1, posting_date="2024-11-21"),
+			SimpleNamespace(name="PVCC-436", docstatus=2, posting_date="2024-11-21"),
+		]
+		result, created, removed, *_ = self._run(
+			cancellations, docs, [_row("A", 1), _row("B", -1)], existing=["PVCC-cancel-diff:grpo:436"],
+		)
 		self.assertEqual(created, [])
+		self.assertEqual(removed, ["PVCC-cancel-diff:grpo:436"])
 		self.assertEqual(result["skipped: pair not cancelled in ERPNext"], 1)
+
+	def test_unbalanced_pair_keeps_its_entry(self):
+		cancellations = [{"DocEntry": 436, "DocumentLines": [{"BaseEntry": 424}]}]
+		docs = [
+			SimpleNamespace(name="PVCC-424", docstatus=2, posting_date="2024-11-21"),
+			SimpleNamespace(name="PVCC-436", docstatus=2, posting_date="2024-11-21"),
+		]
+		result, created, removed, *_ = self._run(cancellations, docs, None, existing=["PVCC-cancel-diff:grpo:436"])
+		self.assertEqual((created, removed), ([], []))
+		self.assertEqual(result["skipped: does not balance"], 1)
+
+	def test_cancellation_without_single_original_keeps_its_entry(self):
+		cancellations = [{"DocEntry": 436, "DocumentLines": [{"BaseEntry": 424}, {"BaseEntry": 425}]}]
+		result, created, removed, *_ = self._run(cancellations, [], None, existing=["PVCC-cancel-diff:grpo:436"])
+		self.assertEqual((created, removed), ([], []))
+
+	def test_entry_for_a_pair_gone_from_sap_is_cancelled(self):
+		result, created, removed, *_ = self._run([], [], None, existing=["PVCC-cancel-diff:grpo:436"])
+		self.assertEqual(removed, ["PVCC-cancel-diff:grpo:436"])
 
 	def test_entry_for_a_pair_that_now_nets_to_zero_is_cancelled(self):
 		cancellations = [{"DocEntry": 436, "DocumentLines": [{"BaseEntry": 424}]}]

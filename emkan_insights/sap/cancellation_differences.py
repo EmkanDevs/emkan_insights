@@ -64,6 +64,8 @@ def sync_cancellation_differences(configuration: str, client=None) -> dict:
 	dimensions = [field for field in DIMENSIONS if frappe.db.has_column("GL Entry", field)]
 	result = defaultdict(int)
 	wanted = {}
+	# Pairs this run cannot judge: their existing entries stay as they are.
+	keep = set()
 	for mapping in mappings:
 		entity, doctype, prefix = DOCUMENT_MAPPINGS[mapping]
 		cancellations = client.fetch_all(entity, params={
@@ -71,12 +73,14 @@ def sync_cancellation_differences(configuration: str, client=None) -> dict:
 			"$filter": "CancelStatus eq 'csCancellation'",
 		})
 		for record in cancellations:
+			name = f"{abbr}-{NAME_PART}{PAIR_TAGS[mapping]}:{record['DocEntry']}"
 			bases = {
 				line.get("BaseEntry") for line in record.get("DocumentLines") or []
 				if line.get("BaseEntry") not in (None, -1, 0)
 			}
 			if len(bases) != 1:
 				result["skipped: no single original"] += 1
+				keep.add(name)
 				continue
 			original = f"{abbr}-{prefix}{bases.pop()}"
 			cancelling = f"{abbr}-{prefix}{record['DocEntry']}"
@@ -85,14 +89,23 @@ def sync_cancellation_differences(configuration: str, client=None) -> dict:
 					doctype, filters={"name": ["in", [original, cancelling]]}, fields=["name", "docstatus", "posting_date"],
 				)
 			}
-			if len(docs) != 2 or any(row.docstatus != 2 for row in docs.values()):
+			if len(docs) != 2:
+				# Not synced yet, or being refetched: keep any entry until the pair is back.
+				result["skipped: pair not in ERPNext"] += 1
+				keep.add(name)
+				continue
+			if any(row.docstatus != 2 for row in docs.values()):
+				# Both journals are live, so their GL already holds the balance.
 				result["skipped: pair not cancelled in ERPNext"] += 1
 				continue
 			lines = pair_leftover(company, doctype, [original, cancelling], dimensions)
+			if lines is None:
+				result["skipped: does not balance"] += 1
+				keep.add(name)
+				continue
 			if not lines:
 				result["pairs that net to zero"] += 1
 				continue
-			name = f"{abbr}-{NAME_PART}{PAIR_TAGS[mapping]}:{record['DocEntry']}"
 			wanted[name] = {
 				"posting_date": docs[cancelling].posting_date,
 				"lines": lines,
@@ -112,6 +125,9 @@ def sync_cancellation_differences(configuration: str, client=None) -> dict:
 			wanted.pop(name)
 			result["unchanged"] += 1
 			continue
+		if name in keep:
+			result["kept: pair not computable"] += 1
+			continue
 		_cancel_and_delete(name)
 		result["cancelled"] += 1
 	for name, spec in wanted.items():
@@ -123,8 +139,10 @@ def sync_cancellation_differences(configuration: str, client=None) -> dict:
 	return dict(result)
 
 
-def pair_leftover(company: str, doctype: str, vouchers: list[str], dimensions: list[str]) -> list[dict]:
+def pair_leftover(company: str, doctype: str, vouchers: list[str], dimensions: list[str]) -> list[dict] | None:
 	"""Net of the pair's GL rows per account, rounded to the cent and balanced.
+
+	Returns [] when the pair nets to zero and None when its rows do not balance.
 
 	Rows are netted per account, as SAP and the balance sheet compare them; a receivable or
 	payable account is also split by party. Other dimensions (cost center, project, branch)
@@ -161,7 +179,7 @@ def pair_leftover(company: str, doctype: str, vouchers: list[str], dimensions: l
 				title="SAP cancellation difference does not balance"[:140],
 				message=frappe.as_json({"vouchers": vouchers, "total": total, "lines": lines}),
 			)
-			return []
+			return None
 		largest = max(lines, key=lambda row: abs(row.amount))
 		largest.amount = flt(largest.amount - total, 2)
 	return [row for row in lines if row.amount]
