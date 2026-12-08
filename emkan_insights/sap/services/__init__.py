@@ -10,6 +10,7 @@ from emkan_insights.sap.services.fetch import fetch
 from emkan_insights.sap.services.mapper import Mapper
 from emkan_insights.sap.services.references import SAPReferenceResolver
 from emkan_insights.sap.services.staging import StagingWriter
+from emkan_insights.sap.services.transforms import clear_lookup_caches
 
 
 STAGING_COMMIT_BATCH_SIZE = 500
@@ -37,6 +38,7 @@ def get_mapped_data(
 
 	configuration = _get_configuration(mapping_name, configuration_name)
 	row = _get_mapping_row(configuration.name, mapping_name, row_name)
+	clear_lookup_caches()
 	window_end = now_datetime()
 	automatic_window = not from_date and not to_date and only_ids is None and cursor_range is None
 	uses_cursor = (
@@ -44,11 +46,22 @@ def get_mapped_data(
 		and only_ids is None
 	)
 	cursor_after = None
+	# Staged rows that failed mapping are fetched again by key with the normal window.
+	repair_keys = (
+		_repair_keys(mapping_doc, configuration.name)
+		if automatic_window and not mapping_doc.full_snapshot_sync else []
+	)
 	if uses_cursor:
 		# An explicit date window is a request for a full refresh, so it skips the cursor.
-		cursor_after = _staged_cursor(mapping_doc, configuration.name) if automatic_window else None
+		cursor_after = (
+			_staged_cursor(mapping_doc, configuration.name, pull_back=repair_keys is None)
+			if automatic_window else None
+		)
 		if cursor_range is not None:
 			cursor_after = int(cursor_range[0])
+	elif automatic_window and repair_keys is None:
+		# Failed rows that cannot be fetched by key: fetch the whole history again.
+		from_date, to_date = "2000-01-01", getdate(window_end).isoformat()
 	elif automatic_window and row and row.last_sync and not mapping_doc.full_snapshot_sync:
 		from_date = getdate(row.last_sync).isoformat()
 		to_date = getdate(window_end).isoformat()
@@ -64,6 +77,8 @@ def get_mapped_data(
 		)
 	else:
 		records = fetch(client, mapping_doc, from_date, to_date)
+	if repair_keys:
+		records = _with_repaired(records, fetch(client, mapping_doc, only_ids=repair_keys), mapping_doc)
 	if mapping_doc.name == "SAP Payment Journal Party Detail":
 		covered = []
 		records = _lines_on_ledger_accounts(records, configuration.company, configuration.name, covered)
@@ -203,11 +218,71 @@ def _remove_covered_journal_rows(mapping_doc, configuration, records: list[dict]
 	)
 
 
-def _staged_cursor(mapping_doc, configuration_name: str) -> int | None:
+# More failed keys than this are cheaper to fetch with the normal window again.
+MAX_REPAIR_KEYS = 5000
+
+
+def _repair_keys(mapping_doc, configuration_name: str) -> list[int] | None:
+	"""SAP keys of this mapping's staged rows that failed mapping.
+
+	[] when there are none. None when they cannot be fetched by key (a key is not numeric,
+	or there are more than MAX_REPAIR_KEYS); the caller then widens the fetch instead.
+	"""
+	if not frappe.db.table_exists(mapping_doc.external_doctype):
+		return []
+	prefix = getattr(mapping_doc, "sap_id_prefix", None) or ""
+	conditions = ["external_sap_configuration = %(config)s", "`json` LIKE %(errors)s"]
+	values = {"config": configuration_name, "errors": "%_sap_mapping_errors%", "skip": len(prefix) + 1}
+	if prefix:
+		conditions.append("remote_id LIKE %(like)s")
+		values["like"] = _like_prefix(prefix)
+	# Rows of other mappings in the same staging table whose prefix extends this one.
+	for index, other in enumerate(_sibling_prefixes(mapping_doc)):
+		conditions.append(f"remote_id NOT LIKE %(sibling{index})s")
+		values[f"sibling{index}"] = _like_prefix(other)
+	keys = frappe.db.sql(
+		f"SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING(remote_id, %(skip)s), ':', 1) "
+		f"FROM `tab{mapping_doc.external_doctype}` WHERE {' AND '.join(conditions)}",
+		values,
+	)
+	keys = [str(key) for (key,) in keys]
+	if len(keys) > MAX_REPAIR_KEYS or not all(key.isdigit() for key in keys):
+		return None
+	return sorted(int(key) for key in keys)
+
+
+def _like_prefix(prefix: str) -> str:
+	return prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _sibling_prefixes(mapping_doc) -> list[str]:
+	prefix = getattr(mapping_doc, "sap_id_prefix", None) or ""
+	others = frappe.get_all(
+		"SAP Doctype Mapping",
+		filters={"external_doctype": mapping_doc.external_doctype, "name": ["!=", mapping_doc.name]},
+		pluck="sap_id_prefix",
+	)
+	return sorted({other for other in others if other and other != prefix and other.startswith(prefix)})
+
+
+def _with_repaired(records: list[dict], repaired: list[dict], mapping_doc) -> list[dict]:
+	"""records plus the refetched failed records that the window did not already return."""
+	field = mapping_doc.sap_id_field.split("+")[0].strip().removeprefix("__parent_")
+
+	def key(record):
+		value = record.get(field)
+		return record.get(f"__parent_{field}") if value is None else value
+
+	seen = {key(record) for record in records}
+	return records + [record for record in repaired if key(record) not in seen]
+
+
+def _staged_cursor(mapping_doc, configuration_name: str, pull_back: bool = True) -> int | None:
 	"""Key to fetch after: highest staged numeric key minus the overlap.
 
-	Staged rows that failed mapping pull the cursor back to the oldest failed key, so
-	they are fetched again until they map. Returns None when nothing is staged yet.
+	With pull_back, staged rows that failed mapping pull the cursor back to the oldest
+	failed key, so they are fetched again until they map. Without it they are refetched by
+	key (see _repair_keys). Returns None when nothing is staged yet.
 	"""
 	if not frappe.db.table_exists(mapping_doc.external_doctype):
 		return None
@@ -225,6 +300,8 @@ def _staged_cursor(mapping_doc, configuration_name: str) -> int | None:
 	highest = frappe.db.sql(f"SELECT MAX({key}) FROM {table} WHERE {where}", values)[0][0]
 	if highest is None:
 		return None
+	if not pull_back:
+		return max(int(highest) - cint(getattr(mapping_doc, "cursor_overlap", 0)), 0)
 	oldest_failed = frappe.db.sql(
 		f"SELECT MIN({key}) FROM {table} WHERE {where} AND `json` LIKE %(errors)s", values
 	)[0][0]

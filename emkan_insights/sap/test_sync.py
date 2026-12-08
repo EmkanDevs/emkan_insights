@@ -21,6 +21,13 @@ from emkan_insights.sap.sync import (
 
 
 class TestSAPSync(FrappeTestCase):
+	def setUp(self):
+		super().setUp()
+		# Held-document lookup reads staging; see test_mapping_error_rows for its behaviour.
+		patcher = patch("emkan_insights.sap.sync._documents_with_mapping_errors", return_value=set())
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
 	def test_empty_snapshot_has_no_pending_rows(self):
 		context = SimpleNamespace(
 			source_doctype="External Item", configuration="SAP Test",
@@ -349,7 +356,7 @@ class TestSAPSync(FrappeTestCase):
 
 		self.assertEqual(events, ["update", "insert"])
 		self.assertEqual(log.call_args.args[1], "DocType Creation Completed")
-		self.assertEqual(log.call_args.kwargs, {"inserted": 1, "updated": 1, "skipped": 0})
+		self.assertEqual(log.call_args.kwargs, {"inserted": 1, "updated": 1, "skipped": 0, "held": 0})
 
 	@patch("emkan_insights.sap.sync.frappe.get_meta")
 	@patch("emkan_insights.sap.sync.frappe.db.commit")

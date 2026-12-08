@@ -98,9 +98,10 @@ def synchronize_sap_data(
 		fetch_options = {"from_date": from_date, "to_date": to_date} if from_date else {}
 		if cursor_range is not None:
 			fetch_options = {"cursor_range": tuple(cursor_range)}
+		# Emptied staging needs the whole history again. Rows that failed mapping are
+		# refetched by key in get_mapped_data, not by a full-history fetch.
 		if not fetch_options and not mapping.full_snapshot_sync and not getattr(mapping, "cursor_field", None) and (
-			_has_staged_mapping_errors(mapping, row.parent)
-			or (getattr(row, "last_sync", None) and _has_empty_staging(mapping, row.parent))
+			getattr(row, "last_sync", None) and _has_empty_staging(mapping, row.parent)
 		):
 			fetch_options = {"from_date": "2000-01-01", "to_date": nowdate()}
 		result = get_mapped_data(
@@ -119,9 +120,7 @@ def synchronize_sap_data(
 			phase = "sync"
 			remote_ids = None
 			if getattr(mapping, "full_snapshot_sync", False) and not cint(getattr(mapping, "fetch_limit", 0)):
-				prefix = getattr(mapping, "sap_id_prefix", None) or ""
 				remote_ids = set(result.get("success") or [])
-				remote_ids.update(f"{prefix}{remote_id}" for remote_id in result.get("excluded") or [])
 			result["sync"] = (
 				_sync_mapping_and_reconcile(row, remote_ids=remote_ids)
 				if remote_ids is not None else _sync_mapping_and_reconcile(row)
@@ -282,25 +281,24 @@ def synchronize_sap_configuration(configuration_name: str, *, fetch_only: bool =
 			"status": (
 				"skipped" if result.get("skipped") else
 				"sync_failed" if (result.get("sync") or {}).get("status") == "failed" else
+				"complete_with_errors" if (result.get("sync") or {}).get("status") == "complete_with_errors" else
 				"complete"
 			),
 			"created": len(result.get("created") or []),
 			"updated": len(result.get("updated") or []),
 			"unchanged": len(result.get("unchanged") or []),
-			"excluded": len(result.get("excluded") or []),
 			"failed": len(result.get("failed") or []),
 			"sync": result.get("sync"),
 		}
 		results.append(mapping_result)
 		logger.info(
-			"SAP synchronization %s: %s / %s (created=%s, updated=%s, unchanged=%s, excluded=%s, failed=%s)",
+			"SAP synchronization %s: %s / %s (created=%s, updated=%s, unchanged=%s, failed=%s)",
 			mapping_result["status"], configuration_name, row.sap_mapping,
 			mapping_result["created"], mapping_result["updated"],
-			mapping_result["unchanged"], mapping_result["excluded"],
-			mapping_result["failed"],
+			mapping_result["unchanged"], mapping_result["failed"],
 		)
 	skipped = sum(item["status"] == "skipped" for item in results)
-	failed = sum(item["status"] == "sync_failed" for item in results)
+	failed = sum(item["status"] in ("sync_failed", "complete_with_errors") for item in results)
 	result = {
 		"status": "completed_with_errors" if failed else "completed_with_skips" if skipped else "complete",
 		"configuration": configuration_name,
@@ -324,19 +322,6 @@ def _ensure_company_cost_centers() -> None:
 	default_cost_centers()
 	root_cost_centers()
 	frappe.db.commit()
-
-
-def _has_staged_mapping_errors(mapping, configuration: str) -> bool:
-	if not frappe.db.table_exists(mapping.external_doctype):
-		return False
-	# Plain conditions let MariaDB use the configuration index; get_value wraps columns in
-	# IFNULL, which turned this check into a scan of the whole staging table.
-	table = frappe.qb.DocType(mapping.external_doctype)
-	return bool(
-		frappe.qb.from_(table).select(table.name)
-		.where((table.external_sap_configuration == configuration) & table.json.like("%_sap_mapping_errors%"))
-		.limit(1)
-	.run())
 
 
 def _has_empty_staging(mapping, configuration: str) -> bool:
@@ -430,9 +415,11 @@ def _sync_mapping_and_reconcile(
 		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
 		if company:
 			# GL rows of a cancelled SAP document (and of its cancelling document) are cancelled.
-			result["gl_cancellation"] = sync_gl_cancellation([company])
+			# A document mapping changes only its own vouchers; the GL mapping touches all.
+			voucher_types = None if erp_doctype == "GL Entry" else [erp_doctype]
+			result["gl_cancellation"] = sync_gl_cancellation([company], voucher_types)
 			# GL rows carry the voucher subtype ERPNext would write for their document.
-			result["gl_voucher_subtype"] = sync_gl_voucher_subtype([company])
+			result["gl_voucher_subtype"] = sync_gl_voucher_subtype([company], voucher_types)
 	if erp_doctype == "GL Entry" or mapping.name in PAIR_TAGS:
 		# SAP stock cancellations do not fully reverse; keep the leftover as a Journal Entry.
 		try:
@@ -562,13 +549,13 @@ def _log_fetch(row, status, result=None, elapsed=None, traceback=None):
 		f"Mapping row: {row.name}",
 	]
 	if status.startswith("Completed"):
-		created, updated, unchanged, excluded, failed = (
-			len(result.get(key) or []) for key in ("created", "updated", "unchanged", "excluded", "failed")
+		created, updated, unchanged, failed = (
+			len(result.get(key) or []) for key in ("created", "updated", "unchanged", "failed")
 		)
 		message.extend([
-			f"Processed: {created + updated + unchanged + excluded + failed}",
+			f"Processed: {created + updated + unchanged + failed}",
 			f"Created: {created}", f"Updated: {updated}",
-			f"Unchanged: {unchanged}", f"Excluded: {excluded}", f"Failed: {failed}",
+			f"Unchanged: {unchanged}", f"Failed: {failed}",
 			f"Last successful fetch: {result.get('last_sync') or 'Not advanced'}",
 		])
 	if result.get("reason"):

@@ -68,7 +68,7 @@ def sap_companies() -> list[str]:
 	return sorted(set(frappe.get_all("External SAP Configuration", pluck="company")) - {None, ""})
 
 
-def sync_gl_cancellation(companies: list[str] | None = None) -> dict:
+def sync_gl_cancellation(companies: list[str] | None = None, voucher_types: list[str] | None = None) -> dict:
 	"""GL rows count only for submitted documents.
 
 	A draft has no GL rows, as in ERPNext: they are deleted. A cancelled document keeps
@@ -77,12 +77,14 @@ def sync_gl_cancellation(companies: list[str] | None = None) -> dict:
 	A deleted row comes back on the next GL sync (``sync._recover_mislinked_gl_entries``
 	resyncs staged rows with no GL Entry) and is deleted again here while its document is
 	still a draft. Once the document is submitted, the row stays.
+
+	voucher_types limits the pass to those documents, after a sync that changed only them.
 	"""
 	companies = companies or sap_companies()
 	if not companies:
 		return {}
 	changed = {}
-	for voucher_type in GL_VOUCHER_TYPES:
+	for voucher_type in _voucher_types(GL_VOUCHER_TYPES, voucher_types):
 		frappe.db.sql(
 			f"""delete gl from `tabGL Entry` gl
 			join `tab{voucher_type}` doc on doc.name = gl.voucher_no
@@ -119,7 +121,11 @@ VOUCHER_SUBTYPE_SQL = {
 }
 
 
-def sync_gl_voucher_subtype(companies: list[str] | None = None) -> dict:
+def _voucher_types(known, wanted: list[str] | None) -> list[str]:
+	return list(known) if wanted is None else [voucher_type for voucher_type in known if voucher_type in wanted]
+
+
+def sync_gl_voucher_subtype(companies: list[str] | None = None, voucher_types: list[str] | None = None) -> dict:
 	"""Set the GL voucher subtype from the document, as ERPNext does.
 
 	The SAP GL mapping loads SAP's journal type (OriginalJournal, such as ttAPInvoice).
@@ -129,7 +135,8 @@ def sync_gl_voucher_subtype(companies: list[str] | None = None) -> dict:
 	if not companies:
 		return {}
 	changed = {}
-	for voucher_type, subtype in VOUCHER_SUBTYPE_SQL.items():
+	for voucher_type in _voucher_types(VOUCHER_SUBTYPE_SQL, voucher_types):
+		subtype = VOUCHER_SUBTYPE_SQL[voucher_type]
 		frappe.db.sql(
 			f"""update `tabGL Entry` gl
 			join `tab{voucher_type}` doc on doc.name = gl.voucher_no

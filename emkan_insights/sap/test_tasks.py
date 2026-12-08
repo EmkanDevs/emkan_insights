@@ -35,10 +35,9 @@ class TestSAPTasks(FrappeTestCase):
 		self.lock = self.lock_class.return_value
 		self.lock.acquire.return_value = True
 		# Staging checks read the database; tests that need them patch them again.
-		for name in ("_has_staged_mapping_errors", "_has_empty_staging"):
-			patcher = patch(f"emkan_insights.sap.tasks.{name}", return_value=False)
-			patcher.start()
-			self.addCleanup(patcher.stop)
+		patcher = patch("emkan_insights.sap.tasks._has_empty_staging", return_value=False)
+		patcher.start()
+		self.addCleanup(patcher.stop)
 
 	@patch("emkan_insights.patches.v0_0_1.create_sap_company_account_roots.execute")
 	@patch("emkan_insights.patches.v0_0_1.create_sap_root_cost_centers.execute")
@@ -104,11 +103,10 @@ class TestSAPTasks(FrappeTestCase):
 		)
 
 	@patch("emkan_insights.sap.tasks._has_empty_staging", return_value=True)
-	@patch("emkan_insights.sap.tasks._has_staged_mapping_errors", return_value=False)
 	@patch("emkan_insights.sap.tasks.get_mapped_data", return_value={"failed": []})
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_empty_staging_with_cursor_fetches_history(
-		self, frappe_mock, get_mapped_data, _staged_errors, _empty_staging
+		self, frappe_mock, get_mapped_data, _empty_staging
 	):
 		row = self._row()
 		row.last_sync = "2026-11-03 12:00:00"
@@ -220,14 +218,12 @@ class TestSAPTasks(FrappeTestCase):
 			mapping if doctype == "SAP Doctype Mapping" else row
 		)
 		get_mapped_data.return_value = {
-			"success": ["account:100"], "excluded": ["700"], "failed": [],
+			"success": ["account:100"], "failed": [],
 		}
 
 		synchronize_sap_data(row.name)
 
-		sync_mapping.assert_called_once_with(
-			row, remote_ids={"account:100", "account:700"}
-		)
+		sync_mapping.assert_called_once_with(row, remote_ids={"account:100"})
 
 	@patch("emkan_insights.sap.tasks.frappe")
 	def test_fetch_sap_data_skips_when_locked(self, frappe_mock):
@@ -620,6 +616,26 @@ class TestSAPTasks(FrappeTestCase):
 		sync_sap_data("ROW-1")
 
 		self.assertEqual(order, ["deletions", "valuation:Company"])
+
+	@patch("emkan_insights.sap.document_totals.after_sync", return_value={})
+	@patch("emkan_insights.sap.tasks.sync_cancellation_differences", return_value={})
+	@patch("emkan_insights.sap.tasks.sync_gl_voucher_subtype", return_value={})
+	@patch("emkan_insights.sap.tasks.sync_gl_cancellation", return_value={})
+	@patch("emkan_insights.sap.tasks.sync_mapping", return_value={"status": "complete"})
+	@patch("emkan_insights.sap.tasks.frappe")
+	def test_gl_passes_are_scoped_to_the_synced_voucher_type(
+		self, frappe_mock, _sync_mapping, cancellation, subtype, _differences, _totals
+	):
+		frappe_mock.db.get_value.return_value = "Company"
+		for name, erp_doctype, expected in (
+			("SAP Purchase Invoice", "Purchase Invoice", ["Purchase Invoice"]),
+			("SAP GL Journal Detail", "GL Entry", None),
+		):
+			with self.subTest(erp_doctype=erp_doctype):
+				frappe_mock.get_doc.side_effect = [self._row(), self._mapping(name=name, erp_doctype=erp_doctype)]
+				sync_sap_data("ROW-1")
+				cancellation.assert_called_with(["Company"], expected)
+				subtype.assert_called_with(["Company"], expected)
 
 	@staticmethod
 	def _row():

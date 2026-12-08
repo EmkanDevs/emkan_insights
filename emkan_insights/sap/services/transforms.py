@@ -272,6 +272,12 @@ def journal_staged_voucher(value: Any, context: dict[str, Any]) -> str:
 	return journal_target(company, str(value))
 
 
+def clear_lookup_caches() -> None:
+	"""Forget cached ERPNext lookups, so one job never reuses another's (or a deleted) name."""
+	for cached in (journal_target, _imported_document, _journal_against, _linked_document_lookup):
+		cached.cache_clear()
+
+
 @lru_cache(maxsize=4096)
 def journal_target(company: str, sap_journal_id: str) -> str:
 	name = frappe.db.get_value(

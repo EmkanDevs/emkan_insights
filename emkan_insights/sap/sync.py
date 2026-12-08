@@ -31,7 +31,7 @@ from emkan_insights.sap.link_validation import resolve_account_links
 
 PERSISTENT_LOG_STATUSES = {
 	"Started", "DocType Creation Completed", "Failed",
-	"Skipped Duplicate Item Group", "Skipped Duplicate Unique Value",
+	"Skipped Duplicate Item Group", "Skipped Duplicate Unique Value", "Rows Held For Mapping Errors",
 }
 
 
@@ -52,6 +52,7 @@ def sync_mapping(row_name: str, *, remote_ids: set[str] | None = None) -> dict:
 	"""Bulk insert pending SAP staging rows into one ERPNext DocType."""
 	context = get_sync_context(row_name)
 	started_at = now_datetime()
+	_fiscal_year.cache_clear()
 	_validate_source(context)
 	_recover_missing_target(context)
 	if context.target_doctype == "Journal Entry":
@@ -63,6 +64,10 @@ def sync_mapping(row_name: str, *, remote_ids: set[str] | None = None) -> dict:
 	skipped = 0
 
 	_log(context, "Started", pending=_count_pending_rows(context, started_at, remote_ids))
+	# Documents with a staged mapping error wait for a refetch; their other rows wait too,
+	# so a journal or invoice is never synced with some of its lines missing.
+	held_keys = _documents_with_mapping_errors(context)
+	held = 0
 	after = None
 	while True:
 		# Continue after the last row of the previous page; rescanning the staging table from
@@ -76,6 +81,13 @@ def sync_mapping(row_name: str, *, remote_ids: set[str] | None = None) -> dict:
 		last_row = source_rows[-1]
 		if getattr(last_row, "creation", None) is not None:
 			after = (last_row.creation, last_row.name)
+		if held_keys:
+			key_prefix = context.sap_id_prefix or ""
+			kept = [row for row in source_rows if _document_key(row.remote_id, key_prefix) not in held_keys]
+			held += len(source_rows) - len(kept)
+			source_rows = kept
+			if not source_rows:
+				continue
 
 		target_names = _get_target_names_by_remote_id(context, source_rows)
 		documents = [
@@ -120,15 +132,21 @@ def sync_mapping(row_name: str, *, remote_ids: set[str] | None = None) -> dict:
 		frappe.db.commit()
 
 	result = {
-		"status": "complete",
+		"status": "complete_with_errors" if held else "complete",
 		"mapping": context.mapping_name,
 		"source_doctype": context.source_doctype,
 		"target_doctype": context.target_doctype,
 		"inserted": inserted,
 		"updated": updated,
 		"skipped": skipped,
+		"held_for_mapping_errors": held,
 	}
-	_log(context, "DocType Creation Completed", inserted=inserted, updated=updated, skipped=skipped)
+	if held:
+		_log(
+			context, "Rows Held For Mapping Errors", held=held,
+			documents=sorted(held_keys)[:200], document_count=len(held_keys),
+		)
+	_log(context, "DocType Creation Completed", inserted=inserted, updated=updated, skipped=skipped, held=held)
 	return result
 
 
@@ -377,6 +395,30 @@ def _pending_condition(source, context: SAPSyncContext, started_at, remote_ids: 
 	for prefix in context.excluded_prefixes:
 		condition &= ~source.remote_id.like(f"{prefix}%")
 	return condition
+
+
+def _document_key(remote_id, prefix: str = "") -> str:
+	"""The SAP document a staged row belongs to: the mapping prefix and the ID's first part.
+
+	Prefixes may contain ':' themselves (``journal:``), so the line part is split after them.
+	"""
+	remote_id = str(remote_id)
+	if prefix and remote_id.startswith(prefix):
+		return prefix + remote_id[len(prefix):].split(":", 1)[0]
+	return remote_id.split(":", 1)[0]
+
+
+def _documents_with_mapping_errors(context: SAPSyncContext) -> set[str]:
+	source = frappe.qb.DocType(context.source_doctype)
+	condition = (source.external_sap_configuration == context.configuration) & source.json.like(
+		f"%{SYNC_MAPPING_ERRORS_KEY}%"
+	)
+	if context.sap_id_prefix:
+		condition &= source.remote_id.like(f"{context.sap_id_prefix}%")
+	for prefix in context.excluded_prefixes:
+		condition &= ~source.remote_id.like(f"{prefix}%")
+	rows = frappe.qb.from_(source).select(source.remote_id).where(condition).run()
+	return {_document_key(remote_id, context.sap_id_prefix or "") for (remote_id,) in rows}
 
 
 def _prepare_source_row(
@@ -795,10 +837,10 @@ def _recover_incomplete_journals(context: SAPSyncContext) -> None:
 		if "Journal Entry" in context.bulk.abbr_doctypes else ""
 	)
 	broken = frappe.db.sql(
-		"""
+		f"""
 		SELECT DISTINCT staged.name
 		FROM `tabJournal Entry` journal
-		JOIN `tabExternal Journal Entry` staged
+		JOIN `tab{context.source_doctype}` staged
 			ON journal.name = CONCAT(%s, staged.remote_id)
 		JOIN `tabJournal Entry Account` account ON account.parent = journal.name
 		WHERE staged.external_sap_configuration = %s
@@ -831,8 +873,8 @@ def _recover_mislinked_gl_entries(context: SAPSyncContext) -> None:
 	# A row with no GL Entry is synced again: the rows of a draft document are deleted
 	# (document_cancellation.sync_gl_cancellation) and must return once it is submitted.
 	frappe.db.sql(
-		"""
-		UPDATE `tabExternal GL Entry` staged
+		f"""
+		UPDATE `tab{context.source_doctype}` staged
 		LEFT JOIN `tabGL Entry` entry ON entry.name = CONCAT(%s, staged.remote_id)
 		LEFT JOIN `tabJournal Entry` journal ON journal.name = entry.voucher_no
 		SET staged.last_synced_on = NULL

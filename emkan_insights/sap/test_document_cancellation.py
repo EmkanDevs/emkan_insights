@@ -47,12 +47,14 @@ class TestDocumentCancellation(FrappeTestCase):
 		from emkan_insights.sap.sync import _recover_mislinked_gl_entries
 
 		context = SimpleNamespace(
-			bulk=SimpleNamespace(company_abbr="EX", abbr_doctypes={"GL Entry"}), configuration="Config"
+			bulk=SimpleNamespace(company_abbr="EX", abbr_doctypes={"GL Entry"}), configuration="Config",
+			source_doctype="External GL Entry",
 		)
 		with patch("emkan_insights.sap.sync.frappe.db.sql") as sql, patch("emkan_insights.sap.sync.frappe.db.commit"):
 			_recover_mislinked_gl_entries(context)
 		query = " ".join(sql.call_args.args[0].split())
 		# Rows deleted for a draft come back once the GL sync runs after it is submitted.
+		self.assertIn("UPDATE `tabExternal GL Entry` staged", query)
 		self.assertIn("LEFT JOIN `tabGL Entry` entry", query)
 		self.assertIn("entry.name IS NULL", query)
 		self.assertEqual(sql.call_args.args[1], ("EX-", "Config"))
@@ -103,3 +105,27 @@ class TestDocumentCancellation(FrappeTestCase):
 		self.assertIn("set gl.voucher_subtype = doc.stock_entry_type", updates["Stock Entry"])
 		self.assertIn("set gl.voucher_subtype = doc.voucher_type", updates["Journal Entry"])
 		self.assertIn("gl.company in %(companies)s", updates["Journal Entry"])
+
+
+class TestScopedGlPasses(FrappeTestCase):
+	def _voucher_types(self, function, voucher_types):
+		with patch("emkan_insights.sap.document_cancellation.frappe.db.sql", return_value=[[0]]) as sql:
+			function(["Example"], voucher_types)
+		return {
+			call.args[1]["voucher_type"] for call in sql.call_args_list
+			if isinstance(call.args[1] if len(call.args) > 1 else None, dict)
+		}
+
+	def test_document_sync_touches_only_its_own_vouchers(self):
+		from emkan_insights.sap.document_cancellation import sync_gl_voucher_subtype
+
+		self.assertEqual(self._voucher_types(sync_gl_cancellation, ["Purchase Invoice"]), {"Purchase Invoice"})
+		self.assertEqual(self._voucher_types(sync_gl_voucher_subtype, ["Delivery Note"]), {"Delivery Note"})
+
+	def test_gl_sync_touches_every_voucher_type(self):
+		from emkan_insights.sap.document_cancellation import GL_VOUCHER_TYPES
+
+		self.assertEqual(self._voucher_types(sync_gl_cancellation, None), set(GL_VOUCHER_TYPES))
+
+	def test_unknown_voucher_type_does_nothing(self):
+		self.assertEqual(self._voucher_types(sync_gl_cancellation, ["Asset"]), set())

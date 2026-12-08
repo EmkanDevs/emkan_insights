@@ -11,24 +11,41 @@ import time
 
 import frappe
 
-from emkan_insights.sap.services import get_mapped_data
+from emkan_insights.sap.locks import MAPPING_LOCK_TTL, MappingLock
+from emkan_insights.sap.services import _like_prefix, _sibling_prefixes, get_mapped_data
 from emkan_insights.sap.sync import sync_mapping
 
 JOURNAL_ERROR = "%no ERPNext Journal Entry%"
 ERRORS = "%_sap_mapping_errors%"
 
 
-def staged_error_ids(mapping_name: str, configuration: str, like: str = ERRORS) -> list[int]:
-	"""SAP keys (first part of the ID field) of staged rows whose JSON matches like."""
+def _staged_keys(mapping_name: str, configuration: str, condition: str, values: dict) -> list[int]:
+	"""SAP keys (first part of the ID field) of this mapping's staged rows matching condition.
+
+	Only rows with the mapping's own ID prefix count: a staging table can hold several
+	mappings (payment ledger rows, for one), and a sibling's longer prefix is left out.
+	"""
 	mapping = frappe.get_doc("SAP Doctype Mapping", mapping_name)
 	prefix = mapping.sap_id_prefix or ""
+	conditions = ["external_sap_configuration = %(config)s", condition]
+	values = {**values, "config": configuration, "skip": len(prefix) + 1}
+	if prefix:
+		conditions.append("remote_id LIKE %(like)s")
+		values["like"] = _like_prefix(prefix)
+	for index, other in enumerate(_sibling_prefixes(mapping)):
+		conditions.append(f"remote_id NOT LIKE %(sibling{index})s")
+		values[f"sibling{index}"] = _like_prefix(other)
 	rows = frappe.db.sql(
-		f"SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING(remote_id, %s), ':', 1) "
-		f"FROM `tab{mapping.external_doctype}` "
-		"WHERE external_sap_configuration = %s AND `json` LIKE %s",
-		(len(prefix) + 1, configuration, like),
+		"SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING(remote_id, %(skip)s), ':', 1) "
+		f"FROM `tab{mapping.external_doctype}` WHERE {' AND '.join(conditions)}",
+		values,
 	)
 	return sorted(int(key) for (key,) in rows if str(key).isdigit())
+
+
+def staged_error_ids(mapping_name: str, configuration: str, like: str = ERRORS) -> list[int]:
+	"""SAP keys of the mapping's staged rows whose JSON matches like."""
+	return _staged_keys(mapping_name, configuration, "`json` LIKE %(match)s", {"match": like})
 
 
 def missing_journal_ids(configuration: str) -> list[int]:
@@ -75,8 +92,20 @@ def refetch(configuration: str, mapping_name: str, ids: list[int], *, sync: bool
 	"""
 	if not ids:
 		return {"mapping": mapping_name, "ids": 0}
+	row_name = _row_name(configuration, mapping_name)
+	# The nightly fetch or sync of this mapping must not run alongside the repair.
+	lock = MappingLock(row_name)
+	if not lock.acquire_waiting(MAPPING_LOCK_TTL):
+		raise frappe.ValidationError(f"{mapping_name} for {configuration} is busy; try the repair again later.")
+	try:
+		return _refetch(configuration, mapping_name, row_name, ids, sync)
+	finally:
+		lock.release()
+
+
+def _refetch(configuration: str, mapping_name: str, row_name: str, ids: list[int], sync: bool) -> dict:
 	started = time.monotonic()
-	result = get_mapped_data(mapping_name, configuration_name=configuration, only_ids=ids)
+	result = get_mapped_data(mapping_name, configuration_name=configuration, row_name=row_name, only_ids=ids)
 	frappe.db.commit()
 	fetched = time.monotonic() - started
 	clean = _clean_ids(mapping_name, result["success"], configuration)
@@ -87,7 +116,7 @@ def refetch(configuration: str, mapping_name: str, ids: list[int], *, sync: bool
 		"fetch_seconds": round(fetched, 1),
 	}
 	if sync and clean:
-		summary["sync"] = sync_mapping(_row_name(configuration, mapping_name), remote_ids=clean)
+		summary["sync"] = sync_mapping(row_name, remote_ids=clean)
 		summary["sync_seconds"] = round(time.monotonic() - started - fetched, 1)
 	return summary
 
@@ -97,15 +126,9 @@ BATCH = 3000
 
 def _unsynced_ids(mapping_name: str, configuration: str) -> list[int]:
 	"""Keys of clean staged rows that were repaired but not synced yet."""
-	mapping = frappe.get_doc("SAP Doctype Mapping", mapping_name)
-	prefix = mapping.sap_id_prefix or ""
-	rows = frappe.db.sql(
-		f"SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING(remote_id, %s), ':', 1) "
-		f"FROM `tab{mapping.external_doctype}` WHERE external_sap_configuration = %s "
-		"AND last_synced_on IS NULL AND `json` NOT LIKE %s",
-		(len(prefix) + 1, configuration, ERRORS),
+	return _staged_keys(
+		mapping_name, configuration, "last_synced_on IS NULL AND `json` NOT LIKE %(match)s", {"match": ERRORS},
 	)
-	return sorted(int(key) for (key,) in rows if str(key).isdigit())
 
 
 def _batched(configuration: str, mapping_name: str, ids: list[int]) -> list[dict]:
