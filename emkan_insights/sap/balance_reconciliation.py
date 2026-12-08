@@ -200,3 +200,49 @@ def _sap_client(configuration) -> SAPB1Client:
 		session_timeout_minutes=configuration.session_timeout_minutes or 25,
 		session_id=configuration.get_password("session_id", raise_exception=False),
 	)
+
+
+LEDGER_COMPARISON_TIMEOUT = 4 * 60 * 60
+
+
+def enqueue_ledger_comparison(configurations: list[str] | None = None, as_of_date: str | None = None) -> str:
+	"""Compare SAP and ERPNext balances in a background job, one configuration after another.
+
+	Each result goes to the Error Log as "SAP Ledger Comparison: <configuration>".
+	Run: ``bench --site <site> execute emkan_insights.sap.balance_reconciliation.enqueue_ledger_comparison``
+	"""
+	job = frappe.enqueue(
+		"emkan_insights.sap.balance_reconciliation.run_ledger_comparison",
+		queue="long",
+		timeout=LEDGER_COMPARISON_TIMEOUT,
+		job_id="sap_ledger_comparison",
+		deduplicate=True,
+		configurations=configurations,
+		as_of_date=as_of_date,
+	)
+	return job.id if job else "already queued"
+
+
+def run_ledger_comparison(configurations: list[str] | None = None, as_of_date: str | None = None) -> dict:
+	as_of = getdate(as_of_date).isoformat()
+	configurations = configurations or frappe.get_all("External SAP Configuration", pluck="name", order_by="name")
+	summary = {}
+	for configuration in configurations:
+		try:
+			result = compare_ledgers(configuration, as_of)
+		except Exception:
+			result = {"error": frappe.get_traceback(with_context=False)}
+		summary[configuration] = {
+			key: result.get(key) for key in ("matched", "sap_net_total", "erp_net_total", "net_difference", "error")
+		} | {
+			"balance_sheet_differences": len(result.get("balance_sheet_account_differences") or []),
+			"other_differences": len(result.get("other_account_differences") or []),
+		}
+		frappe.log_error(
+			title=f"SAP Ledger Comparison: {configuration}"[:140],
+			message=frappe.as_json(result),
+			reference_doctype="External SAP Configuration",
+			reference_name=configuration,
+		)
+		frappe.db.commit()
+	return summary

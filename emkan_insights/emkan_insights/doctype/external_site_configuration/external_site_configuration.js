@@ -194,10 +194,17 @@ function add_fetch_listener(frm) {
             return;
         }
 
-        frappe.show_alert({
-            message: __("Fetched {0} {1} record(s).", [result.count, result.ref_doctype]),
-            indicator: "green"
-        });
+        if (result.status === "skipped") {
+            frappe.show_alert({
+                message: __("{0} does not exist on the remote site. Fetch and sync skipped.", [result.ref_doctype]),
+                indicator: "orange"
+            });
+        } else {
+            frappe.show_alert({
+                message: __("Fetched {0} {1} record(s).", [result.count, result.ref_doctype]),
+                indicator: "green"
+            });
+        }
         frm.reload_doc();
     });
     frm._external_fetch_listener_registered = true;

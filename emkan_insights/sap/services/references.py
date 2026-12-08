@@ -305,6 +305,77 @@ class SAPReferenceResolver:
 			)
 		return receipt_id, index + 1
 
+	# SAP BaseType -> the Service Layer entity of the document a line was copied from.
+	BASE_ENTITIES = {
+		1470000113: "PurchaseRequests",
+		540000006: "PurchaseQuotations",
+		22: "PurchaseOrders",
+		20: "PurchaseDeliveryNotes",
+		23: "Quotations",
+		17: "Orders",
+		15: "DeliveryNotes",
+		1250000001: "InventoryTransferRequests",
+	}
+	# Line collection of each base entity, when it is not DocumentLines.
+	BASE_LINES = {1250000001: "StockTransferLines"}
+
+	def base_line(self, source_line: dict, base_type: int, through: tuple[int, ...] = ()) -> tuple[str, int] | None:
+		"""(DocEntry, 1-based row position) of the base_type document a line was copied from.
+
+		A line copied from a ``through`` document (an invoice line from a goods receipt)
+		follows that document's line to its own base. None when the line has no such base.
+		"""
+		line = source_line
+		for _ in range(len(through) + 1):
+			line_type = _base_type(line)
+			if line_type == base_type:
+				document_id, index, _ = self._base_document_line(line, line_type)
+				return document_id, index
+			if line_type not in through:
+				return None
+			_, _, line = self._base_document_line(line, line_type)
+		return None
+
+	def _base_document_line(self, line: dict, base_type: int) -> tuple[str, int, dict]:
+		document_id, line_number = line.get("BaseEntry"), line.get("BaseLine")
+		if any(isinstance(value, bool) or not str(value).isdigit() for value in (document_id, line_number)):
+			raise frappe.ValidationError("SAP base document reference has an invalid entry or line.")
+		lines = self.resolve(document_id, {
+			"entity": self.BASE_ENTITIES[base_type], "key": "DocEntry",
+			"value_field": self.BASE_LINES.get(base_type, "DocumentLines"), "key_type": "integer",
+		})
+		index, base = self._document_line(lines, int(line_number))
+		if line.get("ItemCode") and base.get("ItemCode") != line.get("ItemCode"):
+			raise frappe.ValidationError(f"SAP line item differs from base document {document_id} line {line_number}.")
+		return str(document_id), index + 1, base
+
+	def prime_base_documents(self, documents: list[dict], base_types, lines_field: str = "DocumentLines") -> None:
+		"""Fetch the base documents of these documents' lines in batches, following each level."""
+		lines = [line for document in documents for line in document.get(lines_field) or []]
+		for _ in range(3):
+			wanted: dict[int, list] = {}
+			for line in lines:
+				line_type = _base_type(line)
+				if line_type in base_types and line_type in self.BASE_ENTITIES:
+					wanted.setdefault(line_type, []).append(line.get("BaseEntry"))
+			if not wanted:
+				return
+			for line_type, ids in wanted.items():
+				self.prime_documents(
+					self.BASE_ENTITIES[line_type], "DocEntry", ids, self.BASE_LINES.get(line_type, "DocumentLines")
+				)
+			next_lines = []
+			for line in lines:
+				line_type = _base_type(line)
+				if line_type not in wanted:
+					continue
+				base_lines = self.cache.get((
+					self.BASE_ENTITIES[line_type], "DocEntry", self.BASE_LINES.get(line_type, "DocumentLines"),
+					self._literal_or_none(line.get("BaseEntry")),
+				))
+				next_lines += [base for base in base_lines or [] if base.get("LineNum") == line.get("BaseLine")]
+			lines = next_lines
+
 	def _purchase_request_line(self, source_line: dict) -> tuple[str, int] | None:
 		base_type = source_line.get("BaseType")
 		if base_type == self.PURCHASE_QUOTATION_TYPE:
@@ -482,3 +553,16 @@ class SAPReferenceResolver:
 		if key_type != "string":
 			raise frappe.ValidationError("SAP lookup key_type must be string or integer.")
 		return "'" + str(value).replace("'", "''") + "'"
+
+
+# Stock transfer lines name their base type instead of giving its number.
+BASE_TYPE_NAMES = {"InventoryTransferRequest": 1250000001}
+
+
+def _base_type(line: dict) -> int | None:
+	value = line.get("BaseType")
+	if isinstance(value, str) and value in BASE_TYPE_NAMES:
+		return BASE_TYPE_NAMES[value]
+	if isinstance(value, bool) or value in (None, "") or not re.fullmatch(r"-?\d+", str(value)):
+		return None
+	return int(value)

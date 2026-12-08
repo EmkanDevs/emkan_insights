@@ -1,8 +1,10 @@
 """Compare remote names with local records and remove missing imported records."""
 
 from contextlib import nullcontext
+from urllib.parse import quote
 
 import frappe
+import requests
 
 from emkan_insights.emkan_insights.external_data_bulk_insert import (
 	_lock_key,
@@ -18,8 +20,12 @@ from emkan_insights.emkan_insights.external_data_deletion import (
 	_get_context,
 	_get_staging_rows,
 	_get_target_name,
+	_headers,
 	_rebuild_tree_if_needed,
+	case_safe_names,
+	skipped_deletion_result,
 )
+from emkan_insights.emkan_insights.external_data_fetch import RemoteDocTypeMissingError
 
 
 def execute(
@@ -44,7 +50,7 @@ def execute(
 		if not cache.set(key, "1", nx=True, ex=DELETION_LOCK_TTL):
 			raise ExternalDataDeletionError("Another fetch or sync is running for this configuration.")
 		try:
-			results = [_reconcile(_get_context(row.name), dry_run) for row in rows]
+			results = [_reconcile_row(row, dry_run) for row in rows]
 			if not dry_run:
 				frappe.db.commit()
 		except Exception:
@@ -57,21 +63,36 @@ def execute(
 	return {"status": "complete", "configuration": configuration_name, "dry_run": dry_run, "results": results}
 
 
+def _reconcile_row(row, dry_run: bool) -> dict:
+	if row.get("remote_doctype_missing"):
+		return skipped_deletion_result(row)
+	try:
+		return _reconcile(_get_context(row.name), dry_run)
+	except RemoteDocTypeMissingError:
+		return skipped_deletion_result(row)
+
+
 def _reconcile(context, dry_run: bool) -> dict:
 	remote_ids = _fetch_all_remote_ids(context)
 	remote_names = {_get_target_name(context, name) for name in remote_ids}
 	staging_rows = _get_staging_rows(context)
 	local_names = _get_local_names(context, staging_rows)
-	if not remote_ids and (local_names or staging_rows):
+	if not remote_ids and (local_names or staging_rows) and not _remote_confirms_all_deleted(
+		context, local_names | {_get_target_name(context, remote_id) for remote_id in staging_rows}
+	):
 		raise ExternalDataDeletionError(
 			f"{context.remote_doctype} returned an empty snapshot while local records exist."
 		)
 
-	missing_names = sorted(local_names - remote_names)
+	remote_keys = {name.casefold() for name in remote_names}
+	missing_names = case_safe_names(
+		context.target_doctype,
+		sorted(name for name in local_names if name.casefold() not in remote_keys),
+	)
 	missing_staging = sorted({
 		name
 		for remote_id, names in staging_rows.items()
-		if _get_target_name(context, remote_id) not in remote_names
+		if _get_target_name(context, remote_id).casefold() not in remote_keys
 		for name in names
 	})
 	if not dry_run:
@@ -126,4 +147,36 @@ def _get_local_names(context, staging_rows: dict) -> set[str]:
 			pluck="name",
 			limit_page_length=0,
 		))
-	return names
+	# The IN filter is case-insensitive; only exact names are records imported from here.
+	return {name for name in names if name in staging_rows}
+
+
+EMPTY_SNAPSHOT_CHECK_LIMIT = 200
+
+
+def _remote_confirms_all_deleted(context, local_names: set[str]) -> bool:
+	"""An empty remote list is trusted only if the remote says every local record is gone.
+
+	A list call can come back empty for the wrong reason (permissions, a glitch), so each
+	record is asked for by name and must answer 404 DoesNotExistError. Anything else, or
+	too many records to check, keeps the empty-snapshot guard in place.
+	"""
+	if not local_names or len(local_names) > EMPTY_SNAPSHOT_CHECK_LIMIT:
+		return False
+	headers = _headers(context)
+	base = f"{context.site_url}/api/resource/{quote(context.remote_doctype, safe='')}"
+	for local_name in local_names:
+		candidates = [local_name]
+		prefix = f"{context.company_abbr}-" if context.company_abbr else ""
+		if prefix and context.target_doctype in context.abbr_doctypes and local_name.startswith(prefix):
+			candidates.insert(0, local_name[len(prefix):])
+		for remote_name in candidates:
+			response = requests.get(f"{base}/{quote(remote_name, safe='')}", headers=headers, timeout=60)
+			if response.status_code != 404:
+				return False
+			try:
+				if (response.json() or {}).get("exc_type") != "DoesNotExistError":
+					return False
+			except ValueError:
+				return False
+	return True

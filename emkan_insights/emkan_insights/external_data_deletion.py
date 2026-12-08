@@ -14,8 +14,13 @@ from emkan_insights.emkan_insights.external_data_bulk_insert import (
 	_ordered_configuration_rows,
 	_source_site_condition,
 	add_prefix,
+	get_local_table_fields,
 )
-from emkan_insights.emkan_insights.external_data_fetch import DEFERRED_NAMING_DOCTYPES
+from emkan_insights.emkan_insights.external_data_fetch import (
+	DEFERRED_NAMING_DOCTYPES,
+	RemoteDocTypeMissingError,
+	raise_if_remote_doctype_missing,
+)
 
 
 PAGE_SIZE = 500
@@ -174,8 +179,14 @@ def reconcile_external_data_deletions(
 		configuration = frappe.get_doc("External Site Configuration", configuration_name)
 		results = []
 		for row in reversed(_ordered_configuration_rows(configuration)):
+			if row.get("remote_doctype_missing"):
+				results.append(skipped_deletion_result(row))
+				continue
 			context = _get_context(row.name)
-			results.append(_reconcile_doctype_deletions(context))
+			try:
+				results.append(_reconcile_doctype_deletions(context))
+			except RemoteDocTypeMissingError:
+				results.append(skipped_deletion_result(row))
 
 		failed = sum(result["failed"] for result in results)
 		blocked = sum(result["blocked"] for result in results)
@@ -197,6 +208,19 @@ def reconcile_external_data_deletions(
 	finally:
 		if acquired_here:
 			frappe.cache().delete(_lock_key(configuration_name))
+
+
+def skipped_deletion_result(row) -> dict:
+	"""Nothing is deleted when the remote site does not have the DocType at all."""
+	return {
+		"status": "skipped",
+		"reason": "remote_doctype_missing",
+		"doctype": row.ref_doctype,
+		"deleted": 0,
+		"already_missing": 0,
+		"blocked": 0,
+		"failed": 0,
+	}
 
 
 def _deletion_lock():
@@ -372,6 +396,7 @@ def _fetch_all_remote_ids(context: DeletionContext) -> set[str]:
 			},
 			timeout=90,
 		)
+		raise_if_remote_doctype_missing(response, context.remote_doctype)
 		response.raise_for_status()
 		data = response.json().get("data")
 		if not isinstance(data, list):
@@ -437,12 +462,39 @@ def _get_target_name(context: DeletionContext, remote_id: str) -> str:
 def _get_existing_target_names(doctype: str, names: list[str]) -> list[str]:
 	if not names:
 		return []
-	return frappe.get_all(
+	found = frappe.get_all(
 		doctype,
 		filters={"name": ["in", names]},
 		pluck="name",
 		limit_page_length=0,
 	)
+	return case_safe_names(doctype, [name for name in found if name in set(names)])
+
+
+def case_safe_names(doctype: str, names: list[str]) -> list[str]:
+	"""Names that can be deleted without touching another record.
+
+	MariaDB compares names case-insensitively, so `name IN ('Unit')` also matches a
+	different record named 'UNIT' (for example one created by SAP for another company).
+	Any name with such a twin is left alone and logged.
+	"""
+	if not names:
+		return []
+	rows = set()
+	for batch in _get_batches(list(names)):
+		rows.update(frappe.get_all(doctype, filters={"name": ["in", batch]}, pluck="name", limit_page_length=0))
+	by_key = {}
+	for name in rows:
+		by_key.setdefault(name.casefold(), set()).add(name)
+	safe, skipped = [], []
+	for name in names:
+		twins = by_key.get(name.casefold(), set())
+		(safe if twins == {name} else skipped).append(name)
+	if skipped:
+		frappe.logger("external_data_deletion").warning(
+			"Not deleting %s %s: another record differs only by letter case", doctype, skipped[:50]
+		)
+	return safe
 
 
 def _order_missing_remote_ids(context: DeletionContext, remote_ids: set[str]) -> list[str]:
@@ -479,7 +531,7 @@ def _delete_rows_with_children(doctype: str, names: list[str]) -> None:
 	if not names:
 		return
 
-	for table_field in frappe.get_meta(doctype).get_table_fields():
+	for table_field in get_local_table_fields(doctype):
 		frappe.db.delete(
 			table_field.options,
 			{"parent": ["in", names], "parenttype": doctype},

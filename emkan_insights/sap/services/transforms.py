@@ -45,6 +45,10 @@ def apply_transform(value: Any, rule: dict[str, Any], context: dict[str, Any] | 
 		return matching_selling_price_list(rule, context or {})
 	if transform == "sap_sales_tax_rows":
 		return sap_sales_tax_rows(rule, context or {})
+	if transform == "sap_tax_total":
+		return sap_tax_total(rule, context or {})
+	if transform == "sap_outstanding":
+		return sap_outstanding(context or {})
 	if transform == "payment_method_account":
 		return payment_method_account(rule, context or {})
 	if transform == "incoming_payment_source_account":
@@ -119,6 +123,8 @@ def apply_transform(value: Any, rule: dict[str, Any], context: dict[str, Any] | 
 		return purchase_order_request_link(context or {})
 	if transform == "purchase_invoice_receipt_link":
 		return purchase_invoice_receipt_link(context or {})
+	if transform == "sap_base_document_link":
+		return sap_base_document_link(rule, context or {})
 	if transform == "stock_entry_voucher":
 		return stock_entry_voucher(value, rule)
 	if transform == "sap_stock_value":
@@ -500,6 +506,61 @@ def purchase_invoice_receipt_link(context: dict[str, Any]) -> str | None:
 			f"ERPNext Purchase Receipt item for SAP {receipt_id} line {source.get('BaseLine')} was not found."
 		)
 	return item.name
+
+
+def sap_base_document_link(rule: dict[str, Any], context: dict[str, Any]) -> str | None:
+	"""Link a line to the document (or its row) it was copied from in SAP.
+
+	transform_config: base_type (SAP BaseType), doctype and item_doctype (ERPNext),
+	name_prefix (the target mapping's staging prefix), part ("document" or "row"), through (BaseTypes followed to their own base, such as
+	20 to reach a purchase order through its goods receipt).
+	A line without that base, or whose base is not in ERPNext, gets no link: the link is
+	information only and must not hold back the document.
+	"""
+	config = _transform_config(rule)
+	source = context.get("source") or {}
+	resolver = context.get("sap_references")
+	company = context.get("company")
+	if resolver is None or not company:
+		raise frappe.ValidationError("SAP base document links need a source connection and company.")
+	try:
+		found = resolver.base_line(source, int(config["base_type"]), tuple(int(t) for t in config.get("through") or ()))
+	except frappe.ValidationError:
+		return None
+	if not found:
+		return None
+	document_id, index = found
+	doctype = config["doctype"]
+	# Some mappings stage their documents under a prefix, such as "transfer_request:".
+	name = f"{config.get('name_prefix') or ''}{document_id}"
+	if doctype in context.get("prefixed_doctypes", ()):
+		name = add_prefix(name, context.get("company_abbr"))
+	if not _linked_document_exists(doctype, name, company):
+		return None
+	if config.get("part", "document") == "document":
+		return name
+	item = frappe.db.get_value(config["item_doctype"], {"parent": name, "idx": index}, ["name", "item_code"], as_dict=True)
+	if not item:
+		return None
+	item_code = _item_name(source.get("ItemCode"), context)
+	if item_code and item.item_code != item_code:
+		return None
+	return item.name
+
+
+@lru_cache(maxsize=65536)
+def _linked_document_lookup(doctype: str, name: str, company: str) -> bool:
+	# lru_cache keeps only hits, so a document imported later is found on the next call.
+	if frappe.db.exists(doctype, {"name": name, "company": company}):
+		return True
+	raise LookupError(name)
+
+
+def _linked_document_exists(doctype: str, name: str, company: str) -> bool:
+	try:
+		return _linked_document_lookup(doctype, name, company)
+	except LookupError:
+		return False
 
 
 STOCK_VOUCHER_PREFIXES = {
@@ -1074,16 +1135,22 @@ def matching_selling_price_list(rule: dict[str, Any], context: dict[str, Any]) -
 	):
 		return default_price_list
 
+	# Price lists brought in by the ERPNext-to-ERPNext sync (custom_source_site set) belong
+	# to other sites' customers, so they must not make the SAP fallback ambiguous.
+	local_only = (
+		{"custom_source_site": ["is", "not set"]}
+		if frappe.get_meta("Price List").has_field("custom_source_site") else {}
+	)
 	price_lists = frappe.get_all(
 		"Price List",
-		filters={"currency": currency, "selling": 1, "enabled": 1},
+		filters={"currency": currency, "selling": 1, "enabled": 1, **local_only},
 		pluck="name",
 		limit_page_length=2,
 	)
 	if not price_lists:
 		price_lists = frappe.get_all(
 			"Price List",
-			filters={"currency": currency, "enabled": 1},
+			filters={"currency": currency, "enabled": 1, **local_only},
 			pluck="name",
 			limit_page_length=2,
 		)
@@ -1092,6 +1159,12 @@ def matching_selling_price_list(rule: dict[str, Any], context: dict[str, Any]) -
 		# price list SAP assigns to the customer is still the right link.
 		if default_price_list and frappe.db.exists("Price List", {"name": default_price_list, "enabled": 1}):
 			return default_price_list
+		settings_default = frappe.db.get_single_value("Selling Settings", "selling_price_list")
+		if settings_default and frappe.db.exists(
+			"Price List",
+			{"name": settings_default, "currency": currency, "selling": 1, "enabled": 1},
+		):
+			return settings_default
 		raise frappe.ValidationError(
 			f"ERPNext must have one enabled Price List in {currency} for customer {customer}."
 		)
@@ -1124,14 +1197,32 @@ def sap_sales_tax_rows(rule: dict[str, Any], context: dict[str, Any]) -> list[di
 		totals[rate_key] = totals.get(rate_key, Decimal(0)) + amount
 
 	header_total = _decimal_value(source.get(config.get("total_field", "VatSum")), "tax total")
-	if abs(sum(totals.values(), Decimal(0)) - header_total) > Decimal("0.01"):
-		raise frappe.ValidationError("SAP sales tax line amounts do not match the document tax total.")
+	line_total = sum(totals.values(), Decimal(0))
+	if not header_total:
+		return []
+	if not line_total:
+		raise frappe.ValidationError("SAP tax lines carry no amount for the document tax total.")
+	# SAP applies a header discount (and down payment deductions) to the tax total only, so
+	# the line amounts are split over the header total, keeping each rate's share.
+	document_total = header_total
+	grand_total = _decimal_value(source.get("DocTotal"), "document total")
+	if _is_foreign_currency_document(source, company) and _decimal_value(source.get("VatSumFc"), "tax total"):
+		document_total = _decimal_value(source.get("VatSumFc"), "tax total")
+		grand_total = _decimal_value(source.get("DocTotalFc"), "document total")
+	base_amounts = _split_total(header_total, totals, line_total)
+	amounts = _split_total(document_total, totals, line_total)
+	label = config.get("description", "Output VAT")
+	row_defaults = config.get("row_defaults") or {}
+	if not isinstance(row_defaults, dict):
+		raise frappe.ValidationError("SAP tax row_defaults must be an object.")
 
 	rows = []
-	for rate_key, amount in totals.items():
+	remaining = document_total
+	base_remaining = header_total
+	for rate_key in totals:
 		account_number = rate_accounts.get(rate_key)
 		if not account_number:
-			raise frappe.ValidationError(f"No ERPNext output VAT account is mapped for rate {rate_key}%.")
+			raise frappe.ValidationError(f"No ERPNext {label} account is mapped for rate {rate_key}%.")
 		account = lookup(
 			account_number,
 			{
@@ -1144,15 +1235,73 @@ def sap_sales_tax_rows(rule: dict[str, Any], context: dict[str, Any]) -> list[di
 			},
 			context,
 		)
+		amount, base_amount = amounts[rate_key], base_amounts[rate_key]
+		remaining -= amount
+		base_remaining -= base_amount
 		rows.append(
-			{
+			row_defaults | {
 				"charge_type": "Actual",
 				"account_head": account,
-				"description": f"Output VAT {rate_key}%",
+				"description": f"{label} {rate_key}%",
+				"rate": float(rate_key),
 				"tax_amount": float(amount),
+				"tax_amount_after_discount_amount": float(amount),
+				"base_tax_amount": float(base_amount),
+				"base_tax_amount_after_discount_amount": float(base_amount),
+				# Running total after this row; the last row's total is the grand total.
+				"total": float(grand_total - remaining) if grand_total else 0,
+				"base_total": float(_decimal_value(source.get("DocTotal"), "document total") - base_remaining)
+				if source.get("DocTotal") else 0,
 			}
 		)
 	return rows
+
+
+def sap_tax_total(rule: dict[str, Any], context: dict[str, Any]) -> float:
+	"""The document's VAT total in its own currency, or in the company currency (base)."""
+	source = context.get("source") or {}
+	if (
+		_transform_config(rule).get("currency") != "company"
+		and _is_foreign_currency_document(source, context.get("company"))
+		and _decimal_value(source.get("VatSumFc"), "tax total")
+	):
+		return float(_decimal_value(source.get("VatSumFc"), "tax total"))
+	return float(_decimal_value(source.get("VatSum"), "tax total"))
+
+
+def sap_outstanding(context: dict[str, Any]) -> float:
+	"""What is still open on a SAP invoice, in its own currency: total less paid to date.
+
+	SAP settles invoices by payments and by reconciliations that never reach the Payment
+	Ledger, so its own PaidToDate is the outstanding ERPNext should show.
+	"""
+	source = context.get("source") or {}
+	if _is_foreign_currency_document(source, context.get("company")) and source.get("DocTotalFc"):
+		return float(_decimal_value(source.get("DocTotalFc"), "document total")
+			- _decimal_value(source.get("PaidToDateFC"), "paid to date"))
+	return float(_decimal_value(source.get("DocTotal"), "document total")
+		- _decimal_value(source.get("PaidToDate"), "paid to date"))
+
+
+def _is_foreign_currency_document(source: dict[str, Any], company: str | None) -> bool:
+	currency = source.get("DocCurrency")
+	if not currency or not company:
+		return False
+	return currency != frappe.get_cached_value("Company", company, "default_currency")
+
+
+def _split_total(total: Decimal, shares: dict[str, Decimal], share_total: Decimal) -> dict[str, Decimal]:
+	"""Split total by shares; the last share takes the rounding remainder."""
+	result = {}
+	allocated = Decimal(0)
+	keys = list(shares)
+	for index, key in enumerate(keys):
+		if index == len(keys) - 1:
+			result[key] = total - allocated
+		else:
+			result[key] = (total * shares[key] / share_total).quantize(Decimal("0.000001"))
+			allocated += result[key]
+	return result
 
 
 def _decimal_value(value: Any, label: str) -> Decimal:

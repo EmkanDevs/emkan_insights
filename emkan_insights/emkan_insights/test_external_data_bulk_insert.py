@@ -8,6 +8,7 @@ from emkan_insights.emkan_insights.external_data_bulk_insert import (
 	BulkInsertContext,
 	_bulk_insert_records,
 	_insert_document_trees,
+	_insert_new_document_trees,
 	_lock_key,
 	_ordered_configuration_rows,
 	_partition_document_trees,
@@ -518,3 +519,48 @@ class TestExternalDataBulkInsert(FrappeTestCase):
 
 		self.assertEqual(result["creation"], row["creation"])
 		self.assertEqual(result["modified"], row["modified"])
+
+	def test_case_only_name_twin_is_neither_inserted_nor_updated(self):
+		documents = [
+			{"UOM": [{"name": "Unit"}]},
+			{"UOM": [{"name": "Box"}]},
+			{"UOM": [{"name": "BOX"}]},
+			{"UOM": [{"name": "Nos"}]},
+		]
+
+		with (
+			patch.object(frappe, "get_all", return_value=["UNIT", "Nos"]),
+			patch.object(frappe, "log_error") as log_error,
+		):
+			new_documents, existing_documents = _partition_document_trees("UOM", documents)
+
+		self.assertEqual(new_documents, [documents[1]])
+		self.assertEqual(existing_documents, [documents[3]])
+		message = log_error.call_args.kwargs["message"]
+		self.assertIn("Unit (exists as UNIT)", message)
+		self.assertIn("BOX (duplicate in this batch)", message)
+
+	def test_parent_dropped_by_unique_clash_is_logged_and_children_skipped(self):
+		documents = [
+			{"Designation": [{"name": "AC Technician"}], "Designation Skill": [{"name": "c1"}]},
+			{"Designation": [{"name": "Driver"}], "Designation Skill": [{"name": "c2"}]},
+		]
+		inserted_batches = []
+
+		with (
+			patch(
+				"emkan_insights.emkan_insights.external_data_bulk_insert._insert_document_trees",
+				side_effect=lambda trees: inserted_batches.append(trees),
+			),
+			patch.object(frappe, "get_all", return_value=["Driver"]),
+			patch(
+				"emkan_insights.emkan_insights.external_data_bulk_insert._describe_unique_clash",
+				side_effect=lambda doctype, row: row["name"],
+			),
+			patch.object(frappe, "log_error") as log_error,
+		):
+			inserted = _insert_new_document_trees("Designation", documents)
+
+		self.assertEqual(inserted, 1)
+		self.assertEqual(inserted_batches[1], [{"Designation Skill": [{"name": "c2"}]}])
+		self.assertIn("AC Technician", log_error.call_args.kwargs["message"])

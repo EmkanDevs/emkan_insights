@@ -242,6 +242,23 @@ def _prime_references(mapping_doc, mapper, records: list[dict]) -> None:
 		resolver.prime_purchase_order_sources(records)
 	elif mapping_doc.name == "SAP Purchase Invoice":
 		resolver.prime_purchase_invoice_receipts(records)
+	base_types = PRIMED_BASE_TYPES.get(mapping_doc.name)
+	if base_types:
+		resolver.prime_base_documents(records, base_types, PRIMED_LINES.get(mapping_doc.name, "DocumentLines"))
+
+
+# SAP BaseTypes whose documents each mapping reads to link its lines (see document_links).
+PRIMED_BASE_TYPES = {
+	"SAP Purchase Order": {540000006},
+	"SAP Purchase Receipt": {22},
+	"SAP Purchase Invoice": {20, 22},
+	"SAP Purchase Down Payment": {22},
+	"SAP Sales Order": {23},
+	"SAP Delivery Note": {17},
+	"SAP Sales Invoice": {15, 17},
+	"SAP Stock Entry Transfer": {1250000001},
+}
+PRIMED_LINES = {"SAP Stock Entry Transfer": "StockTransferLines"}
 
 
 def _batch_sap_ids(mapping_doc, records: list[dict]) -> list[str]:

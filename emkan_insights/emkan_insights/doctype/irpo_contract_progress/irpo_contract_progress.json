@@ -1,0 +1,376 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-11-30 12:00:00.000000",
+ "modified": "2026-11-30 12:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "description": "SAP IRPO / RPO contract progress and JV totals, one row per IRPO (or per RPO without an IRPO), from SAP sml.svc/ERPNContractProgressQuery.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "contract_section",
+  "company",
+  "row_type",
+  "contract_no",
+  "contract_entry",
+  "contract_name",
+  "contract_area",
+  "contract_column_break",
+  "project",
+  "customer",
+  "customer_name",
+  "currency",
+  "sap_remote_id",
+  "rpo_section",
+  "sales_order",
+  "rpo_entry",
+  "rpo_no",
+  "rpo_sales_order_no",
+  "rpo_date",
+  "rpo_column_break",
+  "rpo_value",
+  "rpo_progress_amount",
+  "rpo_last_progress_date",
+  "irpo_section",
+  "irpo_entry",
+  "irpo_no",
+  "irpo_title",
+  "irpo_status",
+  "irpo_column_break",
+  "irpo_value",
+  "irpo_unbilled_amount",
+  "irpo_progress_amount",
+  "irpo_last_progress_year",
+  "jv_section",
+  "final_jv_amount",
+  "pending_jv_amount",
+  "reversed_jv_amount",
+  "jv_column_break",
+  "jv_count",
+  "last_je_entry",
+  "last_journal_entry"
+ ],
+ "fields": [
+  {
+   "fieldname": "contract_section",
+   "fieldtype": "Section Break",
+   "label": "Contract"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "read_only": 1,
+   "options": "Company",
+   "in_standard_filter": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "row_type",
+   "fieldtype": "Select",
+   "label": "Row Type",
+   "read_only": 1,
+   "options": "IRPO\nRPO",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "contract_no",
+   "fieldtype": "Data",
+   "label": "Contract No",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "contract_entry",
+   "fieldtype": "Int",
+   "label": "Contract Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "contract_name",
+   "fieldtype": "Data",
+   "label": "Contract Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "contract_area",
+   "fieldtype": "Data",
+   "label": "Contract Area",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "contract_column_break",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "read_only": 1,
+   "options": "Project",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "Customer",
+   "read_only": 1,
+   "options": "Customer",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "label": "Customer Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "read_only": 1,
+   "options": "Currency"
+  },
+  {
+   "fieldname": "sap_remote_id",
+   "fieldtype": "Data",
+   "label": "SAP Remote ID",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "rpo_section",
+   "fieldtype": "Section Break",
+   "label": "RPO (Sales Order)"
+  },
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "label": "Sales Order",
+   "read_only": 1,
+   "options": "Sales Order",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "rpo_entry",
+   "fieldtype": "Int",
+   "label": "RPO Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "rpo_no",
+   "fieldtype": "Data",
+   "label": "RPO No",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "rpo_sales_order_no",
+   "fieldtype": "Data",
+   "label": "RPO Sales Order No",
+   "read_only": 1
+  },
+  {
+   "fieldname": "rpo_date",
+   "fieldtype": "Date",
+   "label": "RPO Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "rpo_column_break",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "rpo_value",
+   "fieldtype": "Currency",
+   "label": "RPO Value",
+   "read_only": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "rpo_progress_amount",
+   "fieldtype": "Currency",
+   "label": "RPO Progress Amount",
+   "read_only": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "rpo_last_progress_date",
+   "fieldtype": "Date",
+   "label": "RPO Last Progress Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "irpo_section",
+   "fieldtype": "Section Break",
+   "label": "IRPO"
+  },
+  {
+   "fieldname": "irpo_entry",
+   "fieldtype": "Int",
+   "label": "IRPO Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "irpo_no",
+   "fieldtype": "Data",
+   "label": "IRPO No",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "irpo_title",
+   "fieldtype": "Data",
+   "label": "IRPO Title",
+   "read_only": 1
+  },
+  {
+   "fieldname": "irpo_status",
+   "fieldtype": "Data",
+   "label": "IRPO Status",
+   "read_only": 1,
+   "in_standard_filter": 1,
+   "description": "SAP status code as sent by SAP (for example I or A)."
+  },
+  {
+   "fieldname": "irpo_column_break",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "irpo_value",
+   "fieldtype": "Currency",
+   "label": "IRPO Value",
+   "read_only": 1,
+   "in_list_view": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "irpo_unbilled_amount",
+   "fieldtype": "Currency",
+   "label": "IRPO Unbilled Amount",
+   "read_only": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "irpo_progress_amount",
+   "fieldtype": "Currency",
+   "label": "IRPO Progress Amount",
+   "read_only": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "irpo_last_progress_year",
+   "fieldtype": "Int",
+   "label": "IRPO Last Progress Year",
+   "read_only": 1
+  },
+  {
+   "fieldname": "jv_section",
+   "fieldtype": "Section Break",
+   "label": "Journal Vouchers"
+  },
+  {
+   "fieldname": "final_jv_amount",
+   "fieldtype": "Currency",
+   "label": "Final JV Amount",
+   "read_only": 1,
+   "description": "Reversed journal entries are excluded by SAP.",
+   "options": "currency"
+  },
+  {
+   "fieldname": "pending_jv_amount",
+   "fieldtype": "Currency",
+   "label": "Pending JV Amount",
+   "read_only": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "reversed_jv_amount",
+   "fieldtype": "Currency",
+   "label": "Reversed JV Amount",
+   "read_only": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "jv_column_break",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "jv_count",
+   "fieldtype": "Int",
+   "label": "JV Count",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_je_entry",
+   "fieldtype": "Int",
+   "label": "Last JE Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_journal_entry",
+   "fieldtype": "Link",
+   "label": "Last Journal Entry",
+   "read_only": 1,
+   "options": "Journal Entry"
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "module": "Emkan Insights",
+ "name": "IRPO Contract Progress",
+ "naming_rule": "Random",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "share": 1,
+   "email": 1
+  },
+  {
+   "role": "Projects Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Projects User",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ],
+ "search_fields": "irpo_no,rpo_no,contract_no,irpo_title",
+ "show_title_field_in_link": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "irpo_title",
+ "track_changes": 0
+}

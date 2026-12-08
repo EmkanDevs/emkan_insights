@@ -66,6 +66,9 @@ def fetch_external_data(child_docname: str, lock_acquired: bool = False) -> dict
 	_mark_started(context)
 	try:
 		return _fetch_pages(context)
+	except RemoteDocTypeMissingError:
+		frappe.db.rollback()
+		return _mark_remote_doctype_missing(context)
 	except Exception:
 		frappe.db.rollback()
 		_log_failure(context)
@@ -177,8 +180,21 @@ def _fetch_remote_names(context: FetchContext, cursor: str | None) -> list[str]:
 		},
 		timeout=90,
 	)
+	raise_if_remote_doctype_missing(response, context.remote_doctype)
 	response.raise_for_status()
 	return [row["name"] for row in response.json().get("data", []) if row.get("name")]
+
+
+def raise_if_remote_doctype_missing(response, doctype: str) -> None:
+	"""A list request answered 404 DoesNotExistError means the DocType is not installed there."""
+	if response.status_code != 404:
+		return
+	try:
+		exc_type = (response.json() or {}).get("exc_type")
+	except ValueError:
+		return
+	if exc_type == "DoesNotExistError":
+		raise RemoteDocTypeMissingError(f"DocType {doctype} does not exist on the remote site")
 
 
 def is_deferred_naming_pending(doctype: str, document: dict) -> bool:
@@ -285,6 +301,7 @@ def _mark_completed(context: FetchContext, fetched: int) -> dict:
 		{
 			"last_sync": context.window_end,
 			"fetch_completed_at": completed_at,
+			"remote_doctype_missing": 0,
 		},
 		update_modified=False,
 	)
@@ -301,6 +318,40 @@ def _mark_completed(context: FetchContext, fetched: int) -> dict:
 		after_commit=True,
 	)
 	return result
+
+
+def _mark_remote_doctype_missing(context: FetchContext) -> dict:
+	# last_sync stays as it was, so a later install on the remote is fetched in full.
+	frappe.db.set_value(
+		"External Site Configuration CT",
+		context.row,
+		{"fetch_completed_at": frappe.utils.now_datetime(), "remote_doctype_missing": 1},
+		update_modified=False,
+	)
+	frappe.db.commit()
+	frappe.logger("external_data_fetch").info(
+		"Skipped %s/%s: DocType not on remote site", context.configuration, context.remote_doctype
+	)
+	result = {
+		"status": "skipped",
+		"reason": "remote_doctype_missing",
+		"ref_doctype": context.remote_doctype,
+		"exported_doctype": context.target_doctype,
+		"count": 0,
+		"last_sync": None,
+	}
+	frappe.publish_realtime(
+		"external_data_fetch_complete",
+		{"child_docname": context.row, **result},
+		after_commit=True,
+	)
+	return result
+
+
+def is_remote_doctype_missing(child_docname: str) -> bool:
+	return bool(
+		frappe.db.get_value("External Site Configuration CT", child_docname, "remote_doctype_missing")
+	)
 
 
 def _headers(context: FetchContext) -> dict:
@@ -344,4 +395,8 @@ def _log_failure(context: FetchContext) -> None:
 
 
 class ExternalDataFetchError(Exception):
+	pass
+
+
+class RemoteDocTypeMissingError(Exception):
 	pass

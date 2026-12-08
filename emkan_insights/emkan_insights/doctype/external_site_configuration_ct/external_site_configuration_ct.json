@@ -12,6 +12,7 @@
   "last_sync",
   "fetch_started_at",
   "fetch_completed_at",
+  "remote_doctype_missing",
   "fetch_data",
   "sync_data",
   "abbr_required",
@@ -54,6 +55,14 @@
    "read_only": 1
   },
   {
+   "default": "0",
+   "description": "Set by fetch when the source DocType does not exist on the remote site. Fetch, sync and deletion reconcile skip this row while it is set.",
+   "fieldname": "remote_doctype_missing",
+   "fieldtype": "Check",
+   "label": "Missing on Remote",
+   "read_only": 1
+  },
+  {
    "fieldname": "fetch_data",
    "fieldtype": "Button",
    "in_list_view": 1,
@@ -93,7 +102,7 @@
  "index_web_pages_for_search": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-09-07 15:29:40.045348",
+ "modified": "2026-11-25 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Emkan Insights",
  "name": "External Site Configuration CT",

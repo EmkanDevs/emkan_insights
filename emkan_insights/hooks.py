@@ -178,17 +178,14 @@ scheduler_events = {
 	"hourly": [
 	],
 	"cron": {
+		# Daily at 00:00 site time: one ordered chain, every ERPNext site (fetch, sync,
+		# deletion) one at a time, then every SAP configuration one at a time.
+		# See emkan_insights/sync_pipeline.py.
 		"0 0 * * *": [
-			"emkan_insights.emkan_insights.scheduler.external_site_configuration_scheduler.enqueue_external_site_configuration_scheduler"
+			"emkan_insights.sync_pipeline.enqueue_sync_pipeline"
 		],
 		"*/10 * * * *": [
 			"emkan_insights.sap.stock_ledger_backfill.ensure_running"
-		],
-		# Daily SAP fetch + sync for every External SAP Configuration, 03:00 site time
-		# (System Settings time zone, Asia/Riyadh). Runs on the long queue as one
-		# deduplicated job (sap_synchronize_all), so a slow run is never doubled.
-		"0 3 * * *": [
-			"emkan_insights.sap.tasks.enqueue_sap_synchronization"
 		],
         # # Phase 1 – fetch from remote site (enqueues background API calls)
         # "0 * * * *": [

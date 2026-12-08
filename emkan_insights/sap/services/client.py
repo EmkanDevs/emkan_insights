@@ -155,7 +155,10 @@ class SAPB1Client:
 				records.extend(page)
 				if max_records is not None and len(records) >= max_records:
 					return records[:max_records]
-				next_endpoint = payload.get("@odata.nextLink") or payload.get("odata.nextLink")
+				next_link = payload.get("@odata.nextLink") or payload.get("odata.nextLink")
+				# A relative nextLink is relative to the collection just read: base_url/ for
+				# entity sets, base_url/sml.svc/ for semantic layer views.
+				next_endpoint = urljoin(self._url(next_endpoint), next_link) if next_link else None
 				next_params = None
 		finally:
 			self.read_timeout = previous_timeout

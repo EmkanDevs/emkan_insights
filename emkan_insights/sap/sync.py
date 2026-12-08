@@ -424,10 +424,26 @@ def _prepare_source_row(
 		document = _prepare_document_tree(context.bulk, raw, prefix_name=False)
 	else:
 		document = _prepare_document_tree(context.bulk, raw)
+	_keep_shared_selling_price_list(context.target_doctype, raw, document)
 	if context.target_doctype == "Journal Entry":
 		for account in document.get("Journal Entry Account", []):
 			account["docstatus"] = 1
 	return document
+
+
+def _keep_shared_selling_price_list(doctype: str, raw: dict, document: dict) -> None:
+	"""Undo the company prefix on the Selling Settings default price list.
+
+	When SAP gives a company no selling price list, matching_selling_price_list falls back
+	to the Selling Settings default (e.g. Standard Selling). That list is shared by every
+	company, so prefixing it ("E-Standard Selling") would link a Price List that does not exist.
+	"""
+	value = raw.get("selling_price_list")
+	if not value or value != frappe.db.get_single_value("Selling Settings", "selling_price_list"):
+		return
+	for row in document.get(doctype, []):
+		if row.get("selling_price_list") and row["selling_price_list"] != value:
+			row["selling_price_list"] = value
 
 
 LEDGER_DOCTYPES = ("Stock Ledger Entry", "Payment Ledger Entry")
@@ -807,14 +823,18 @@ def _recover_mislinked_gl_entries(context: SAPSyncContext) -> None:
 		f"{context.bulk.company_abbr}-"
 		if "GL Entry" in context.bulk.abbr_doctypes else ""
 	)
+	# A row with no GL Entry is synced again: the rows of a draft document are deleted
+	# (document_cancellation.sync_gl_cancellation) and must return once it is submitted.
 	frappe.db.sql(
 		"""
 		UPDATE `tabExternal GL Entry` staged
-		JOIN `tabGL Entry` entry ON entry.name = CONCAT(%s, staged.remote_id)
+		LEFT JOIN `tabGL Entry` entry ON entry.name = CONCAT(%s, staged.remote_id)
 		LEFT JOIN `tabJournal Entry` journal ON journal.name = entry.voucher_no
 		SET staged.last_synced_on = NULL
 		WHERE staged.external_sap_configuration = %s
-			AND (entry.docstatus != 1
+			AND (
+				(entry.name IS NULL AND staged.json != '' AND staged.last_synced_on IS NOT NULL)
+				OR entry.docstatus != 1
 				OR (entry.voucher_type = 'Journal Entry' AND journal.name IS NULL)
 				OR entry.fiscal_year IS NULL)
 		""",

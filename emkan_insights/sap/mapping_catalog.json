@@ -2134,6 +2134,7 @@
       "supplier_name": "CardName",
       "grand_total": "DocTotal",
       "docstatus": {
+        "fieldname": "Cancelled",
         "transform": "conditional_value",
         "transform_config": {
           "conditions": [
@@ -2145,33 +2146,13 @@
             },
             {
               "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tNO"
+                "CancelStatus": "csCancellation"
               },
-              "value": 0
-            },
-            {
-              "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tYES"
-              },
-              "value": 1
-            },
-            {
-              "when": {
-                "DocumentStatus": [
-                  "bost_Open",
-                  "bost_Close",
-                  "bost_Paid",
-                  "bost_Delivered"
-                ]
-              },
-              "value": 1
+              "value": 2
             }
           ],
-          "default": 0
-        },
-        "fieldname": "Cancelled"
+          "default": 1
+        }
       },
       "additional_discount_percentage": "DiscountPercent",
       "discount_amount": "TotalDiscount",
@@ -2235,6 +2216,26 @@
           "material_request_item": {
             "fieldname": "BaseEntry",
             "transform": "purchase_order_request_link"
+          },
+          "supplier_quotation": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 540000006,
+              "doctype": "Supplier Quotation",
+              "item_doctype": "Supplier Quotation Item",
+              "part": "document"
+            }
+          },
+          "supplier_quotation_item": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 540000006,
+              "doctype": "Supplier Quotation",
+              "item_doctype": "Supplier Quotation Item",
+              "part": "row"
+            }
           }
         }
       },
@@ -2332,6 +2333,26 @@
           "schedule_date": {
             "fieldname": "ShipDate",
             "transform": "sap_date"
+          },
+          "purchase_order": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 22,
+              "doctype": "Purchase Order",
+              "item_doctype": "Purchase Order Item",
+              "part": "document"
+            }
+          },
+          "purchase_order_item": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 22,
+              "doctype": "Purchase Order",
+              "item_doctype": "Purchase Order Item",
+              "part": "row"
+            }
           }
         }
       },
@@ -2340,6 +2361,7 @@
       "grand_total": "DocTotal",
       "remarks": "Comments",
       "docstatus": {
+        "fieldname": "Cancelled",
         "transform": "conditional_value",
         "transform_config": {
           "conditions": [
@@ -2351,23 +2373,50 @@
             },
             {
               "when": {
-                "DocumentStatus": [
-                  "bost_Open",
-                  "bost_Close",
-                  "bost_Paid",
-                  "bost_Delivered"
-                ]
+                "CancelStatus": "csCancellation"
               },
-              "value": 1
+              "value": 2
             }
           ],
-          "default": 0
-        },
-        "fieldname": "Cancelled"
+          "default": 1
+        }
       },
       "additional_discount_percentage": "DiscountPercent",
       "discount_amount": "TotalDiscount",
-      "project": "Project"
+      "project": "Project",
+      "taxes": {
+        "transform": "sap_sales_tax_rows",
+        "transform_config": {
+          "rate_accounts": {
+            "0": "1155103",
+            "5": "1155102",
+            "15": "1155101"
+          },
+          "description": "Input VAT",
+          "row_defaults": {
+            "category": "Total",
+            "add_deduct_tax": "Add"
+          }
+        }
+      },
+      "total_taxes_and_charges": {
+        "transform": "sap_tax_total"
+      },
+      "base_total_taxes_and_charges": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      },
+      "taxes_and_charges_added": {
+        "transform": "sap_tax_total"
+      },
+      "base_taxes_and_charges_added": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      }
     },
     "fetch_workers": 4
   },
@@ -2453,6 +2502,32 @@
           "pr_detail": {
             "fieldname": "BaseEntry",
             "transform": "purchase_invoice_receipt_link"
+          },
+          "purchase_order": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 22,
+              "doctype": "Purchase Order",
+              "item_doctype": "Purchase Order Item",
+              "part": "document",
+              "through": [
+                20
+              ]
+            }
+          },
+          "po_detail": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 22,
+              "doctype": "Purchase Order",
+              "item_doctype": "Purchase Order Item",
+              "part": "row",
+              "through": [
+                20
+              ]
+            }
           }
         }
       },
@@ -2466,6 +2541,7 @@
       "grand_total": "DocTotal",
       "remarks": "Comments",
       "docstatus": {
+        "fieldname": "Cancelled",
         "transform": "conditional_value",
         "transform_config": {
           "conditions": [
@@ -2477,33 +2553,13 @@
             },
             {
               "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tNO"
+                "CancelStatus": "csCancellation"
               },
-              "value": 0
-            },
-            {
-              "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tYES"
-              },
-              "value": 1
-            },
-            {
-              "when": {
-                "DocumentStatus": [
-                  "bost_Open",
-                  "bost_Close",
-                  "bost_Paid",
-                  "bost_Delivered"
-                ]
-              },
-              "value": 1
+              "value": 2
             }
           ],
-          "default": 0
-        },
-        "fieldname": "Cancelled"
+          "default": 1
+        }
       },
       "additional_discount_percentage": "DiscountPercent",
       "discount_amount": "TotalDiscount",
@@ -2528,6 +2584,42 @@
         "transform_config": {
           "value": 1
         }
+      },
+      "taxes": {
+        "transform": "sap_sales_tax_rows",
+        "transform_config": {
+          "rate_accounts": {
+            "0": "1155103",
+            "5": "1155102",
+            "15": "1155101"
+          },
+          "description": "Input VAT",
+          "row_defaults": {
+            "category": "Total",
+            "add_deduct_tax": "Add"
+          }
+        }
+      },
+      "total_taxes_and_charges": {
+        "transform": "sap_tax_total"
+      },
+      "base_total_taxes_and_charges": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      },
+      "taxes_and_charges_added": {
+        "transform": "sap_tax_total"
+      },
+      "base_taxes_and_charges_added": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      },
+      "outstanding_amount": {
+        "transform": "sap_outstanding"
       }
     },
     "fetch_workers": 4
@@ -2718,6 +2810,26 @@
           "delivery_date": {
             "fieldname": "ShipDate",
             "transform": "sap_date"
+          },
+          "prevdoc_docname": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 23,
+              "doctype": "Quotation",
+              "item_doctype": "Quotation Item",
+              "part": "document"
+            }
+          },
+          "quotation_item": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 23,
+              "doctype": "Quotation",
+              "item_doctype": "Quotation Item",
+              "part": "row"
+            }
           }
         }
       },
@@ -2824,7 +2936,27 @@
             "transform": "item_conversion_factor"
           },
           "discount_percentage": "DiscountPercent",
-          "amount": "LineTotal"
+          "amount": "LineTotal",
+          "against_sales_order": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 17,
+              "doctype": "Sales Order",
+              "item_doctype": "Sales Order Item",
+              "part": "document"
+            }
+          },
+          "so_detail": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 17,
+              "doctype": "Sales Order",
+              "item_doctype": "Sales Order Item",
+              "part": "row"
+            }
+          }
         }
       },
       "customer": "CardCode",
@@ -2842,31 +2974,12 @@
             },
             {
               "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tNO"
+                "CancelStatus": "csCancellation"
               },
-              "value": 0
-            },
-            {
-              "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tYES"
-              },
-              "value": 1
-            },
-            {
-              "when": {
-                "DocumentStatus": [
-                  "bost_Open",
-                  "bost_Close",
-                  "bost_Paid",
-                  "bost_Delivered"
-                ]
-              },
-              "value": 1
+              "value": 2
             }
           ],
-          "default": 0
+          "default": 1
         }
       },
       "grand_total": "DocTotal",
@@ -2874,7 +2987,9 @@
       "discount_amount": "TotalDiscount",
       "po_no": "NumAtCard",
       "instructions": "Comments",
-      "total_taxes_and_charges": "VatSum",
+      "total_taxes_and_charges": {
+        "transform": "sap_tax_total"
+      },
       "taxes": {
         "transform": "sap_sales_tax_rows",
         "transform_config": {
@@ -2882,7 +2997,14 @@
             "0": "2144103",
             "5": "2144102",
             "15": "2144101"
-          }
+          },
+          "description": "Output VAT"
+        }
+      },
+      "base_total_taxes_and_charges": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
         }
       }
     },
@@ -2933,6 +3055,52 @@
           "uom": "UoMCode",
           "conversion_factor": {
             "transform": "item_conversion_factor"
+          },
+          "sales_order": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 17,
+              "doctype": "Sales Order",
+              "item_doctype": "Sales Order Item",
+              "part": "document",
+              "through": [
+                15
+              ]
+            }
+          },
+          "so_detail": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 17,
+              "doctype": "Sales Order",
+              "item_doctype": "Sales Order Item",
+              "part": "row",
+              "through": [
+                15
+              ]
+            }
+          },
+          "delivery_note": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 15,
+              "doctype": "Delivery Note",
+              "item_doctype": "Delivery Note Item",
+              "part": "document"
+            }
+          },
+          "dn_detail": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 15,
+              "doctype": "Delivery Note",
+              "item_doctype": "Delivery Note Item",
+              "part": "row"
+            }
           }
         }
       },
@@ -2946,6 +3114,7 @@
       "grand_total": "DocTotal",
       "remarks": "Comments",
       "docstatus": {
+        "fieldname": "Cancelled",
         "transform": "conditional_value",
         "transform_config": {
           "conditions": [
@@ -2957,33 +3126,13 @@
             },
             {
               "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tNO"
+                "CancelStatus": "csCancellation"
               },
-              "value": 0
-            },
-            {
-              "when": {
-                "Cancelled": "tNO",
-                "Submitted": "tYES"
-              },
-              "value": 1
-            },
-            {
-              "when": {
-                "DocumentStatus": [
-                  "bost_Open",
-                  "bost_Close",
-                  "bost_Paid",
-                  "bost_Delivered"
-                ]
-              },
-              "value": 1
+              "value": 2
             }
           ],
-          "default": 0
-        },
-        "fieldname": "Cancelled"
+          "default": 1
+        }
       },
       "additional_discount_percentage": "DiscountPercent",
       "discount_amount": "TotalDiscount",
@@ -3008,6 +3157,29 @@
         "transform_config": {
           "value": 1
         }
+      },
+      "taxes": {
+        "transform": "sap_sales_tax_rows",
+        "transform_config": {
+          "rate_accounts": {
+            "0": "2144103",
+            "5": "2144102",
+            "15": "2144101"
+          },
+          "description": "Output VAT"
+        }
+      },
+      "total_taxes_and_charges": {
+        "transform": "sap_tax_total"
+      },
+      "base_total_taxes_and_charges": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      },
+      "outstanding_amount": {
+        "transform": "sap_outstanding"
       }
     },
     "fetch_workers": 4
@@ -3108,7 +3280,29 @@
           "item_code": "ItemCode",
           "qty": "Quantity",
           "s_warehouse": "FromWarehouseCode",
-          "t_warehouse": "WarehouseCode"
+          "t_warehouse": "WarehouseCode",
+          "material_request": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 1250000001,
+              "doctype": "Material Request",
+              "item_doctype": "Material Request Item",
+              "part": "document",
+              "name_prefix": "transfer_request:"
+            }
+          },
+          "material_request_item": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 1250000001,
+              "doctype": "Material Request",
+              "item_doctype": "Material Request Item",
+              "part": "row",
+              "name_prefix": "transfer_request:"
+            }
+          }
         }
       },
       "docstatus": {
@@ -5993,6 +6187,26 @@
               "field": "account_number",
               "company_context": true
             }
+          },
+          "purchase_order": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 22,
+              "doctype": "Purchase Order",
+              "item_doctype": "Purchase Order Item",
+              "part": "document"
+            }
+          },
+          "po_detail": {
+            "fieldname": "BaseEntry",
+            "transform": "sap_base_document_link",
+            "transform_config": {
+              "base_type": 22,
+              "doctype": "Purchase Order",
+              "item_doctype": "Purchase Order Item",
+              "part": "row"
+            }
           }
         }
       },
@@ -6015,6 +6229,7 @@
       "grand_total": "DocTotal",
       "remarks": "Comments",
       "docstatus": {
+        "fieldname": "Cancelled",
         "transform": "conditional_value",
         "transform_config": {
           "conditions": [
@@ -6026,19 +6241,13 @@
             },
             {
               "when": {
-                "DocumentStatus": [
-                  "bost_Open",
-                  "bost_Close",
-                  "bost_Paid",
-                  "bost_Delivered"
-                ]
+                "CancelStatus": "csCancellation"
               },
-              "value": 1
+              "value": 2
             }
           ],
-          "default": 0
-        },
-        "fieldname": "Cancelled"
+          "default": 1
+        }
       },
       "additional_discount_percentage": "DiscountPercent",
       "discount_amount": "TotalDiscount",
@@ -6048,6 +6257,42 @@
         "transform_config": {
           "value": 1
         }
+      },
+      "taxes": {
+        "transform": "sap_sales_tax_rows",
+        "transform_config": {
+          "rate_accounts": {
+            "0": "1155103",
+            "5": "1155102",
+            "15": "1155101"
+          },
+          "description": "Input VAT",
+          "row_defaults": {
+            "category": "Total",
+            "add_deduct_tax": "Add"
+          }
+        }
+      },
+      "total_taxes_and_charges": {
+        "transform": "sap_tax_total"
+      },
+      "base_total_taxes_and_charges": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      },
+      "taxes_and_charges_added": {
+        "transform": "sap_tax_total"
+      },
+      "base_taxes_and_charges_added": {
+        "transform": "sap_tax_total",
+        "transform_config": {
+          "currency": "company"
+        }
+      },
+      "outstanding_amount": {
+        "transform": "sap_outstanding"
       }
     },
     "fetch_workers": 4
@@ -6574,5 +6819,159 @@
     "field_mapping": {
       "location_name": "Name"
     }
+  },
+  {
+    "name": "SAP IRPO Contract Progress",
+    "mapping_name": "SAP IRPO Contract Progress",
+    "enabled": 1,
+    "sap_doctype": "sml.svc/ERPNContractProgressQuery",
+    "external_doctype": "External IRPO Contract Progress",
+    "erp_doctype": "IRPO Contract Progress",
+    "source_array_field": null,
+    "fetch_only": 0,
+    "raw_payload": 0,
+    "fetch_limit": 0,
+    "fetch_workers": 0,
+    "full_snapshot_sync": 1,
+    "creation_date_filter_field": null,
+    "date_filter_field": null,
+    "sap_select_fields": "ContractNo,ContractEntry,ContractName,ContractArea,ProjectCode,CardCode,CardName,RPOEntry,RPONo,RPOSalesOrderNo,RPODate,RPOValue,IRPOEntry,IRPONo,IRPOTitle,IRPOStatus,IRPOValue,IRPOUnbilledAmount,IRPOProgressAmount,IRPOLastProgressYear,RPOProgressAmount,RPOLastProgressDate,FinalJVAmount,JVCount,LastJEEntry,PendingJVAmount,ReversedJVAmount",
+    "erp_sap_id_fieldname": "sap_remote_id",
+    "sap_filter": "IRPOEntry ne null",
+    "sap_id_field": "IRPOEntry",
+    "sap_id_prefix": "irpo:",
+    "field_mapping": {
+      "company": {
+        "transform": "context",
+        "transform_config": {
+          "key": "company"
+        }
+      },
+      "currency": {
+        "transform": "context",
+        "transform_config": {
+          "key": "currency"
+        }
+      },
+      "row_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "IRPO"
+        }
+      },
+      "contract_no": "ContractNo",
+      "contract_entry": "ContractEntry",
+      "contract_name": "ContractName",
+      "contract_area": "ContractArea",
+      "project": "ProjectCode",
+      "customer": "CardCode",
+      "customer_name": "CardName",
+      "sales_order": "RPOEntry",
+      "rpo_entry": "RPOEntry",
+      "rpo_no": "RPONo",
+      "rpo_sales_order_no": "RPOSalesOrderNo",
+      "rpo_date": {
+        "fieldname": "RPODate",
+        "transform": "sap_date"
+      },
+      "rpo_value": "RPOValue",
+      "rpo_progress_amount": "RPOProgressAmount",
+      "rpo_last_progress_date": {
+        "fieldname": "RPOLastProgressDate",
+        "transform": "sap_date"
+      },
+      "irpo_entry": "IRPOEntry",
+      "irpo_no": "IRPONo",
+      "irpo_title": "IRPOTitle",
+      "irpo_status": "IRPOStatus",
+      "irpo_value": "IRPOValue",
+      "irpo_unbilled_amount": "IRPOUnbilledAmount",
+      "irpo_progress_amount": "IRPOProgressAmount",
+      "irpo_last_progress_year": "IRPOLastProgressYear",
+      "final_jv_amount": "FinalJVAmount",
+      "pending_jv_amount": "PendingJVAmount",
+      "reversed_jv_amount": "ReversedJVAmount",
+      "jv_count": "JVCount",
+      "last_je_entry": "LastJEEntry",
+      "last_journal_entry": "LastJEEntry"
+    },
+    "abbr_required": 1
+  },
+  {
+    "name": "SAP RPO Contract Progress",
+    "mapping_name": "SAP RPO Contract Progress",
+    "enabled": 1,
+    "sap_doctype": "sml.svc/ERPNContractProgressQuery",
+    "external_doctype": "External IRPO Contract Progress",
+    "erp_doctype": "IRPO Contract Progress",
+    "source_array_field": null,
+    "fetch_only": 0,
+    "raw_payload": 0,
+    "fetch_limit": 0,
+    "fetch_workers": 0,
+    "full_snapshot_sync": 1,
+    "creation_date_filter_field": null,
+    "date_filter_field": null,
+    "sap_select_fields": "ContractNo,ContractEntry,ContractName,ContractArea,ProjectCode,CardCode,CardName,RPOEntry,RPONo,RPOSalesOrderNo,RPODate,RPOValue,IRPOEntry,IRPONo,IRPOTitle,IRPOStatus,IRPOValue,IRPOUnbilledAmount,IRPOProgressAmount,IRPOLastProgressYear,RPOProgressAmount,RPOLastProgressDate,FinalJVAmount,JVCount,LastJEEntry,PendingJVAmount,ReversedJVAmount",
+    "erp_sap_id_fieldname": "sap_remote_id",
+    "sap_filter": "IRPOEntry eq null",
+    "sap_id_field": "RPOEntry",
+    "sap_id_prefix": "rpo:",
+    "field_mapping": {
+      "company": {
+        "transform": "context",
+        "transform_config": {
+          "key": "company"
+        }
+      },
+      "currency": {
+        "transform": "context",
+        "transform_config": {
+          "key": "currency"
+        }
+      },
+      "row_type": {
+        "transform": "constant",
+        "transform_config": {
+          "value": "RPO"
+        }
+      },
+      "contract_no": "ContractNo",
+      "contract_entry": "ContractEntry",
+      "contract_name": "ContractName",
+      "contract_area": "ContractArea",
+      "project": "ProjectCode",
+      "customer": "CardCode",
+      "customer_name": "CardName",
+      "sales_order": "RPOEntry",
+      "rpo_entry": "RPOEntry",
+      "rpo_no": "RPONo",
+      "rpo_sales_order_no": "RPOSalesOrderNo",
+      "rpo_date": {
+        "fieldname": "RPODate",
+        "transform": "sap_date"
+      },
+      "rpo_value": "RPOValue",
+      "rpo_progress_amount": "RPOProgressAmount",
+      "rpo_last_progress_date": {
+        "fieldname": "RPOLastProgressDate",
+        "transform": "sap_date"
+      },
+      "irpo_entry": "IRPOEntry",
+      "irpo_no": "IRPONo",
+      "irpo_title": "IRPOTitle",
+      "irpo_status": "IRPOStatus",
+      "irpo_value": "IRPOValue",
+      "irpo_unbilled_amount": "IRPOUnbilledAmount",
+      "irpo_progress_amount": "IRPOProgressAmount",
+      "irpo_last_progress_year": "IRPOLastProgressYear",
+      "final_jv_amount": "FinalJVAmount",
+      "pending_jv_amount": "PendingJVAmount",
+      "reversed_jv_amount": "ReversedJVAmount",
+      "jv_count": "JVCount",
+      "last_je_entry": "LastJEEntry",
+      "last_journal_entry": "LastJEEntry"
+    },
+    "abbr_required": 1
   }
 ]

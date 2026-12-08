@@ -7,6 +7,12 @@ from time import monotonic
 import frappe
 from frappe.utils import cint, nowdate
 
+from emkan_insights.sap.cancellation_differences import PAIR_TAGS, sync_cancellation_differences
+from emkan_insights.sap.document_cancellation import (
+	GL_VOUCHER_TYPES,
+	sync_gl_cancellation,
+	sync_gl_voucher_subtype,
+)
 from emkan_insights.sap.mapping_order import mapping_sort_key
 from emkan_insights.sap.services import get_mapped_data
 from emkan_insights.sap.sync import sync_mapping
@@ -413,6 +419,7 @@ def _sync_mapping_and_reconcile(
 	mapping = frappe.get_doc("SAP Doctype Mapping", row.sap_mapping)
 	if getattr(mapping, "fetch_only", False):
 		raise frappe.ValidationError(f"SAP mapping {mapping.name} is fetch only.")
+	sync_started = frappe.utils.now_datetime()
 	result = sync_mapping(row.name, remote_ids=remote_ids)
 	if getattr(mapping, "erp_doctype", None) == "Stock Ledger Entry":
 		result["non_stock_rows_removed"] = remove_non_stock_ledger_rows(row.parent)
@@ -422,6 +429,28 @@ def _sync_mapping_and_reconcile(
 		# A full load values each company once at its end (see sap.full_load).
 		if company and not frappe.flags.get("skip_sap_stock_valuation"):
 			enqueue_company(company)
+	erp_doctype = getattr(mapping, "erp_doctype", None)
+	if erp_doctype == "GL Entry" or erp_doctype in GL_VOUCHER_TYPES:
+		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
+		if company:
+			# GL rows of a cancelled SAP document (and of its cancelling document) are cancelled.
+			result["gl_cancellation"] = sync_gl_cancellation([company])
+			# GL rows carry the voucher subtype ERPNext would write for their document.
+			result["gl_voucher_subtype"] = sync_gl_voucher_subtype([company])
+	if erp_doctype == "GL Entry" or mapping.name in PAIR_TAGS:
+		# SAP stock cancellations do not fully reverse; keep the leftover as a Journal Entry.
+		try:
+			result["cancellation_differences"] = sync_cancellation_differences(row.parent)
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(title=f"SAP cancellation differences: {row.parent}"[:140])
+	if erp_doctype in DOCUMENT_TOTAL_DOCTYPES:
+		company = frappe.db.get_value("External SAP Configuration", row.parent, "company")
+		if company:
+			from emkan_insights.sap.document_totals import after_sync
+
+			# Totals, statuses and outstanding ERPNext computes on save (see document_totals).
+			result["document_totals"] = after_sync(erp_doctype, company, sync_started)
 	if mapping.name == "SAP Fixed Asset":
 		from emkan_insights.sap.asset_acquisition import (
 			reconcile_asset_acquisitions,
@@ -447,6 +476,12 @@ def _sync_mapping_and_reconcile(
 			result["deletion_reconciliation"] = reconcile_mapping_deletions(row.name, remote_ids=remote_ids)
 	_log_document_sync_completed(row, result)
 	return result
+
+
+DOCUMENT_TOTAL_DOCTYPES = {
+	"Supplier Quotation", "Purchase Order", "Purchase Receipt", "Purchase Invoice", "Quotation",
+	"Sales Order", "Delivery Note", "Sales Invoice", "Material Request", "Stock Entry",
+}
 
 
 def remove_non_stock_ledger_rows(configuration_name: str) -> int:

@@ -65,14 +65,36 @@ def _fetch_ids(client: SAPB1Client, mapping_doc, ids: list[int | str]) -> list[d
 	base = f"({mapping_doc.sap_filter.strip()}) and " if mapping_doc.sap_filter else ""
 	select = _select_fields(mapping_doc)
 	records: list[dict] = []
-	for start in range(0, len(unique), ID_FETCH_CHUNK):
-		chunk = unique[start:start + ID_FETCH_CHUNK]
+	for chunk in _id_chunks(unique, field, base):
 		params = {"$filter": base + "(" + " or ".join(f"{field} eq {value}" for value in chunk) + ")"}
 		if select:
 			params["$select"] = select
 		records.extend(client.fetch_all(mapping_doc.sap_doctype, params=params))
 	return records
 
+
+
+# SAP Service Layer refuses a query string over 2048 characters (error 207). The filter is
+# URL-encoded (a space becomes "+", parentheses three characters), so the raw filter is
+# kept well under it, leaving room for $select and paging parameters.
+ID_FILTER_MAX_LENGTH = 1400
+
+
+def _id_chunks(ids: list[int], field: str, base: str) -> list[list[int]]:
+	"""Split ids into chunks of at most ID_FETCH_CHUNK whose filter fits SAP's limit."""
+	chunks: list[list[int]] = []
+	chunk: list[int] = []
+	length = len(base) + 2
+	for value in ids:
+		term = len(f"{field} eq {value} or ")
+		if chunk and (len(chunk) >= ID_FETCH_CHUNK or length + term > ID_FILTER_MAX_LENGTH):
+			chunks.append(chunk)
+			chunk, length = [], len(base) + 2
+		chunk.append(value)
+		length += term
+	if chunk:
+		chunks.append(chunk)
+	return chunks
 
 # Invoice and credit note lines move stock only when they are not copied from the
 # document that already moved it (Goods Receipt PO 20, Delivery 15, Return 16,

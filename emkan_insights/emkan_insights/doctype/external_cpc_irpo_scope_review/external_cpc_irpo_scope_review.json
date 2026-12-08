@@ -1,0 +1,86 @@
+{
+ "actions": [],
+ "allow_import": 1,
+ "autoname": "hash",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "remote_id",
+  "source_site",
+  "external_sap_configuration",
+  "last_synced_on",
+  "json"
+ ],
+ "fields": [
+  {
+   "fieldname": "remote_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Remote ID"
+  },
+  {
+   "fieldname": "source_site",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Source Site",
+   "options": "External Site Configuration"
+  },
+  {
+   "fieldname": "external_sap_configuration",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "External SAP Configuration",
+   "options": "External SAP Configuration"
+  },
+  {
+   "fieldname": "last_synced_on",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Last Sync Time"
+  },
+  {
+   "fieldname": "json",
+   "fieldtype": "JSON",
+   "label": "JSON",
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "module": "Emkan Insights",
+ "name": "External CPC IRPO Scope Review",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "share": 1,
+   "write": 1,
+   "role": "System Manager"
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "share": 1,
+   "write": 1,
+   "role": "Projects Manager"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Projects User"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
