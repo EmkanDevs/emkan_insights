@@ -3548,7 +3548,7 @@
     "fetch_only": 0,
     "raw_payload": 0,
     "fetch_limit": 0,
-    "full_snapshot_sync": 1,
+    "full_snapshot_sync": 0,
     "creation_date_filter_field": null,
     "date_filter_field": null,
     "sap_id_field": "DocEntry",
@@ -3739,7 +3739,9 @@
         }
       }
     },
-    "fetch_workers": 4
+    "fetch_workers": 4,
+    "cursor_field": "DocEntry",
+    "cursor_overlap": 50
   },
   {
     "name": "SAP Payment Entry Outgoing",
@@ -3753,7 +3755,7 @@
     "fetch_only": 0,
     "raw_payload": 0,
     "fetch_limit": 0,
-    "full_snapshot_sync": 1,
+    "full_snapshot_sync": 0,
     "creation_date_filter_field": null,
     "date_filter_field": null,
     "sap_id_field": "DocEntry",
@@ -3943,7 +3945,9 @@
         }
       }
     },
-    "fetch_workers": 4
+    "fetch_workers": 4,
+    "cursor_field": "DocEntry",
+    "cursor_overlap": 50
   },
   {
     "name": "SAP Journal Entry",
@@ -4839,7 +4843,7 @@
     "fetch_only": 0,
     "raw_payload": 0,
     "fetch_limit": 0,
-    "full_snapshot_sync": 1,
+    "full_snapshot_sync": 0,
     "creation_date_filter_field": null,
     "date_filter_field": null,
     "sap_id_field": "__parent_DocEntry+__line_index",
@@ -4975,7 +4979,9 @@
         "transform": "sap_bool"
       },
       "remarks": "__parent_Remarks"
-    }
+    },
+    "cursor_field": "DocEntry",
+    "cursor_overlap": 50
   },
   {
     "name": "SAP Payment Incoming Detail",
@@ -4989,7 +4995,7 @@
     "fetch_only": 0,
     "raw_payload": 0,
     "fetch_limit": 0,
-    "full_snapshot_sync": 1,
+    "full_snapshot_sync": 0,
     "creation_date_filter_field": null,
     "date_filter_field": null,
     "sap_id_field": "DocEntry",
@@ -5102,7 +5108,9 @@
         "transform": "sap_bool"
       },
       "remarks": "Remarks"
-    }
+    },
+    "cursor_field": "DocEntry",
+    "cursor_overlap": 50
   },
   {
     "name": "SAP Payment Outgoing Allocation Detail",
@@ -5116,7 +5124,7 @@
     "fetch_only": 0,
     "raw_payload": 0,
     "fetch_limit": 0,
-    "full_snapshot_sync": 1,
+    "full_snapshot_sync": 0,
     "creation_date_filter_field": null,
     "date_filter_field": null,
     "sap_id_field": "__parent_DocEntry+__line_index",
@@ -5262,7 +5270,9 @@
       },
       "remarks": "__parent_Remarks"
     },
-    "fetch_workers": 4
+    "fetch_workers": 4,
+    "cursor_field": "DocEntry",
+    "cursor_overlap": 50
   },
   {
     "name": "SAP Payment Outgoing Detail",
@@ -5276,7 +5286,7 @@
     "fetch_only": 0,
     "raw_payload": 0,
     "fetch_limit": 0,
-    "full_snapshot_sync": 1,
+    "full_snapshot_sync": 0,
     "creation_date_filter_field": null,
     "date_filter_field": null,
     "sap_id_field": "DocEntry",
@@ -5390,7 +5400,9 @@
       },
       "remarks": "Remarks"
     },
-    "fetch_workers": 4
+    "fetch_workers": 4,
+    "cursor_field": "DocEntry",
+    "cursor_overlap": 50
   },
   {
     "name": "SAP Payment Purchase Credit Note Detail",

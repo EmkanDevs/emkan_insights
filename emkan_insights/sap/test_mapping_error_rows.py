@@ -182,3 +182,35 @@ class TestRefetchScope(FrappeTestCase):
 			refetch.refetch("C", "SAP GL Journal Detail", [1])
 		self.assertEqual(fetch.call_args.kwargs["row_name"], "ROW")
 		self.assertEqual(released, [1])
+
+
+class TestPaymentCancellationRecheck(FrappeTestCase):
+	def test_cancelled_payments_are_listed_by_key(self):
+		from unittest.mock import MagicMock
+
+		client = MagicMock()
+		client.fetch_all.return_value = [{"DocEntry": 9}, {"DocEntry": 3}, {"DocEntry": None}]
+		mapping = SimpleNamespace(
+			sap_doctype="VendorPayments", sap_id_field="__parent_DocEntry+__line_index",
+			sap_filter="DocType eq 'rSupplier'",
+		)
+		self.assertEqual(services._recheck_keys(client, mapping), [3, 9])
+		params = client.fetch_all.call_args.kwargs["params"]
+		self.assertEqual(params["$select"], "DocEntry")
+		self.assertEqual(params["$filter"], "(DocType eq 'rSupplier') and (Cancelled eq 'tYES')")
+
+	def test_payment_mappings_fetch_by_cursor_in_the_catalog(self):
+		import json
+		from pathlib import Path
+
+		import frappe
+
+		from emkan_insights.patches.v0_0_1.use_docentry_cursor_for_sap_payments import PAYMENT_MAPPINGS
+
+		path = Path(frappe.get_app_path("emkan_insights", "sap", "mapping_catalog.json"))
+		catalog = {entry["name"]: entry for entry in json.loads(path.read_text())}
+		for name in PAYMENT_MAPPINGS:
+			with self.subTest(name=name):
+				self.assertEqual(catalog[name]["full_snapshot_sync"], 0)
+				self.assertEqual(catalog[name]["cursor_field"], "DocEntry")
+				self.assertIn(catalog[name]["sap_doctype"], services.RECHECK_FILTERS)

@@ -68,6 +68,9 @@ def get_mapped_data(
 	if only_ids is None:
 		_mark_started(row, window_end)
 	client = SAPB1Client.from_configuration(configuration.name)
+	if uses_cursor and automatic_window and repair_keys is not None and mapping_doc.sap_doctype in RECHECK_FILTERS:
+		# A cursor fetch sees only new documents; these change later only by cancellation.
+		repair_keys = sorted(set(repair_keys) | set(_recheck_keys(client, mapping_doc)))
 	if only_ids is not None:
 		records = fetch(client, mapping_doc, only_ids=only_ids)
 	elif uses_cursor:
@@ -216,6 +219,25 @@ def _remove_covered_journal_rows(mapping_doc, configuration, records: list[dict]
 		"Payment Ledger Entry",
 		{"company": configuration.company, "name": ["in", [*stale, *(f"{abbr}-{remote_id}" for remote_id in stale)]]},
 	)
+
+
+# SAP objects fetched by cursor whose only later change is a cancellation. SAP gives
+# payments no update date and never deletes them, so each fetch also refetches the
+# cancelled ones (a few hundred at most) instead of every payment.
+RECHECK_FILTERS = {
+	"IncomingPayments": "Cancelled eq 'tYES'",
+	"VendorPayments": "Cancelled eq 'tYES'",
+}
+
+
+def _recheck_keys(client: SAPB1Client, mapping_doc) -> list[int]:
+	field = mapping_doc.sap_id_field.split("+")[0].strip().removeprefix("__parent_")
+	conditions = [f"({mapping_doc.sap_filter.strip()})"] if mapping_doc.sap_filter else []
+	conditions.append(f"({RECHECK_FILTERS[mapping_doc.sap_doctype]})")
+	records = client.fetch_all(
+		mapping_doc.sap_doctype, params={"$select": field, "$filter": " and ".join(conditions)},
+	)
+	return sorted({int(record[field]) for record in records if str(record.get(field, "")).isdigit()})
 
 
 # More failed keys than this are cheaper to fetch with the normal window again.
